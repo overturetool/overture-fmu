@@ -70,10 +70,11 @@ On Windows (with the Python `py` launcher installed):
 my-model\test.cmd
 ```
 
-The script calls the packing helper to create `dist/test-model.fmu`, creates a
+The script calls the packing helper to refresh `dist/my-model.fmu`, creates a
 Python virtual environment under `dist/.fmpy-venv`, installs FMPy (internet
 required), and runs the FMU with an eight-second plot. It does not modify any
-model files. String outputs are not plotted.
+model files. It uses the project directory name, just like the default pack
+command; the name must be a valid FMU name. String outputs are not plotted.
 Both test helpers remember the exporter JAR used to generate the project scripts.
 Pass a replacement JAR path as the first argument if it moved or you want another version.
 For example: `./my-model/test.sh /path/to/another.jar` (Windows:

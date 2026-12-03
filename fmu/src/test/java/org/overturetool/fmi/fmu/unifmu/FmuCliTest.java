@@ -391,4 +391,62 @@ class FmuCliTest {
         assertEquals(0, process.exitValue(), Files.readString(log));
         assertTrue(Files.isRegularFile(project.resolve("dist/helper-test.fmu")), Files.readString(log));
     }
+
+    @Test
+    void testHelpersUseDefaultProjectFmuName() throws Exception {
+        Path project = temporary.resolve("project-parent with spaces").resolve("controller");
+        assertEquals(0, execute("init", project.toString()));
+        String shell = Files.readString(project.resolve("test.sh"));
+        String windows = Files.readString(project.resolve("test.cmd"));
+        assertFalse(shell.contains("--name test-model"));
+        assertFalse(windows.contains("--name test-model"));
+        assertTrue(shell.contains("$PROJECT_DIR/dist/$PROJECT_NAME.fmu"));
+        assertTrue(windows.contains("dist\\%PROJECT_NAME%.fmu"));
+    }
+
+    @Test
+    void shellTestHelperRefreshesAndSimulatesDefaultFmu() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
+        Path project = temporary.resolve("parent with spaces").resolve("controller");
+        assertEquals(0, execute("init", project.toString()));
+        assertEquals(0, execute("pack", project.toString()));
+        Path fmu = project.resolve("dist/controller.fmu");
+        assertTrue(Files.isRegularFile(fmu));
+        Files.writeString(fmu, "stale");
+
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, FmuPacker.class.getName());
+        manifest.getMainAttributes().put(Attributes.Name.CLASS_PATH,
+                Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
+                        .map(path -> Path.of(path).toAbsolutePath().toUri().toASCIIString())
+                        .collect(Collectors.joining(" ")));
+        Path launcher = temporary.resolve("test launcher.jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(launcher), manifest)) {
+            jar.flush();
+        }
+
+        Path python = project.resolve("dist/.fmpy-venv/bin/python");
+        Files.createDirectories(python.getParent());
+        Files.writeString(python, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FMPY_CAPTURE\"\n");
+        assertTrue(python.toFile().setExecutable(true));
+        Path capture = temporary.resolve("fmpy-arguments.txt");
+        Path log = temporary.resolve("test-helper.log");
+        ProcessBuilder builder = new ProcessBuilder("sh", project.resolve("test.sh").toString(), launcher.toString())
+                .directory(temporary.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put("FMPY_CAPTURE", capture.toString());
+        Process process = builder.start();
+        boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+        if (!finished) {
+            process.destroyForcibly();
+        }
+        assertTrue(finished, "Test helper timed out");
+        assertEquals(0, process.exitValue(), Files.readString(log));
+        try (ZipFile archive = new ZipFile(fmu.toFile())) {
+            assertNotNull(archive.getEntry("modelDescription.xml"));
+        }
+        assertFalse(Files.exists(project.resolve("dist/test-model.fmu")));
+        assertEquals(List.of("-m", "pip", "install", "fmpy[complete]", "-m", "fmpy", "simulate",
+                fmu.toString(), "--stop-time", "8", "--show-plot"), Files.readAllLines(capture));
+    }
 }
