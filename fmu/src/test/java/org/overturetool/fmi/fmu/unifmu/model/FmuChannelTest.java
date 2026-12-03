@@ -331,8 +331,19 @@ public class FmuChannelTest {
 
         //ok not its initialized
         var scalars = FmuPacker.getScalarVariables(VdmrtDiscoveryUtil.discover(vdmModelPath));
+        int prechecks = scalars.stream().filter(scalar -> scalar.name().equals("vdm.settings.prechecks"))
+                .findFirst().orElseThrow().valueReference();
+        LocalChannel.queueIncoming(Fmi2Messages.Fmi2Command.newBuilder()
+                .setFmi2SetBoolean(Fmi2Messages.Fmi2SetBoolean.newBuilder()
+                        .addReferences(prechecks).addValues(false)).build());
+        assertOkStatusReply();
+        LocalChannel.queueIncoming(Fmi2Messages.Fmi2Command.newBuilder()
+                .setFmi2GetBoolean(Fmi2Messages.Fmi2GetBoolean.newBuilder().addReferences(prechecks)).build());
+        var settingsReply = Fmi2Messages.Fmi2Return.parseFrom(LocalChannel.awaitOutgoing());
+        Assertions.assertEquals(Fmi2Messages.Fmi2Status.FMI2_OK, settingsReply.getGetBoolean().getStatus());
+        Assertions.assertEquals(List.of(false), settingsReply.getGetBoolean().getValuesList());
         for (var scalar : scalars) {
-            if (scalar.causality() == FmuPacker.Causality.parameter) {
+            if (scalar.causality() == FmuPacker.Causality.parameter && scalar.type() == FmuPacker.Type.Real) {
                 var value = 0.0;
                 if (scalar.name().contains("minlevel")) {
                     value = 1d;

@@ -160,12 +160,52 @@ instance variables
 end HardwareInterface
 ```
 
-Use the port `getValue()` and `setValue()` operations from the model. The
-annotation's first argument is FMI causality; the second is variability.
-The packer assigns value references and derives types and initial values.
+Use the port `getValue()` and `setValue()` operations from the model. Without
+a custom name, the annotation's first argument is FMI causality and the second
+is variability. An optional `[seq of char]` name may be prepended, for example
+`@ScalarVariable("tankLevel", <input>, <continuous>)`; this name is used in
+the generated model description, while the VDM variable path remains in use
+for runtime access. Use `nil` for the optional name to keep the generated
+default, or omit the third argument entirely to keep the existing syntax. The
+packer assigns value references and derives types and initial values.
 With a system member named `System.hwi`, variable names appear as
 `System.hwi.level` and `System.hwi.valve`; the parameter above appears as
 `HardwareInterface.threshold`.
+
+Every packed FMU also exposes fixed parameters named `vdm.settings.*` and
+`vdm.properties.*` for the VDMJ settings listed in
+[`VdmSettings.java`](fmu/src/main/java/org/overturetool/fmi/fmu/unifmu/VdmSettings.java).
+Their start values come from the VDMJ settings and properties when the mapping
+is initialized. Set them before exiting FMI initialization; they cannot be
+changed afterwards. The settings use value references 0–99, while model
+variables start at 100. VDMJ settings are process-wide, so instances cannot
+use different configurations concurrently in the same JVM.
+
+The fixed string parameter `vdm.rt_log_prefix` enables the VDM-RT event log
+when nonempty and specifies the directory for the log file. The filename is
+the URL-encoded FMI instance name followed by `.logrt` (for example,
+`/tmp/model.logrt` for directory `/tmp` and instance `model`). A trailing
+directory separator is optional. The directory must already exist. The log is
+flushed and closed when the FMU terminates, which also creates an offline
+visualization alongside it (for example, `/tmp/model.logrt.html`). If
+visualization generation fails, termination reports an FMI error and the log
+remains available. An empty prefix disables file
+logging. The empty string for `vdm.properties.debug_link_class` represents
+VDMJ's `null` default. FMI 2 integers are 32-bit, including the exposed
+`in_typebind_limit`, even though VDMJ stores that property as a Java `long`.
+
+To visualize an existing VDMJ text RT log, run `vdmfmu view-rtlog path/to/file.logrt`
+(or `java -jar vdmfmu.jar view-rtlog path/to/file.logrt`). It creates
+`file.logrt.html` next to the log. Open the self-contained HTML in a browser to
+inspect the architecture, CPU scheduling, recorded messages and individual
+events, or replay a moving time window at an adjustable speed. Replay displays
+recorded execution; it does not simulate the model again. The architecture
+includes links inferred from recorded messages, not necessarily every possible
+connection. The execution overview shows CPU and bus lifelines; the CPU view
+shows object and bus lifelines with labeled thread, operation and message
+events. Diagrams use event order rather than proportional time so events at
+the same timestamp remain visible. Use the diagram page buttons to navigate
+dense windows, and select an event to inspect its original log entry.
 
 See the complete [water-tank controller](fmu/src/test/resources/model), especially
 [`System.vdmrt`](fmu/src/test/resources/model/System.vdmrt) and

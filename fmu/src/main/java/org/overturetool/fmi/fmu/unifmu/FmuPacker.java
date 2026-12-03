@@ -3,6 +3,7 @@ package org.overturetool.fmi.fmu.unifmu;
 import com.fujitsu.vdmj.lex.LexLocation;
 import com.fujitsu.vdmj.tc.definitions.*;
 import com.fujitsu.vdmj.tc.expressions.TCNewExpression;
+import com.fujitsu.vdmj.tc.expressions.TCStringLiteralExpression;
 import com.fujitsu.vdmj.tc.lex.TCNameToken;
 import com.fujitsu.vdmj.tc.types.*;
 import org.overturetool.fmi.vdm.annotations.TCScalarVariableAnnotation;
@@ -41,8 +42,12 @@ public class FmuPacker {
     }
 
     public record ScalarVariable(int valueReference, String name, Type type, Variability variability,
-                                 Causality causality, TCDefinition definition, Object initialValue) {
-
+                                 Causality causality, TCDefinition definition, Object initialValue,
+                                 String modelDescriptionName) {
+        public ScalarVariable(int valueReference, String name, Type type, Variability variability,
+                              Causality causality, TCDefinition definition, Object initialValue) {
+            this(valueReference, name, type, variability, causality, definition, initialValue, null);
+        }
     }
 
     private static final String MODEL_DESCRIPTION_TEMPLATE = """
@@ -105,6 +110,7 @@ public class FmuPacker {
         }
 
         var scalarVariables = new ArrayList<ScalarVariable>();
+        VdmSettings.parameters().stream().map(VdmSettings.Parameter::scalarVariable).forEach(scalarVariables::add);
 
         // Collect value definitions with @ScalarVariable annotations (TCLocalDefinition.valueDefinition)
         var valueDefsList = tcClassList.stream().flatMap(c -> c.getDefinitions().stream()).filter(d -> d instanceof TCLocalDefinition).filter(d -> {
@@ -133,24 +139,29 @@ public class FmuPacker {
         }
 
         // Create scalar variables from sorted definitions
-        int valueReference = 0;
+        int valueReference = VdmSettings.MODEL_REFERENCE_START;
         for (var entry : annotatedDefs) {
             TCDefinition def = entry.getKey();
             Type type = inferType(def.getType());
             Variability variability = Variability.continuous;
             Causality causality = Causality.local;
             Object initialValue = null;
+            String modelDescriptionName = null;
 
             var annotations = def instanceof TCLocalDefinition ? ((TCLocalDefinition) def).valueDefinition.annotations : def.annotations;
             // Extract causality and variability from annotation if available
             if (annotations != null) {
                 for (var ann : annotations) {
                     if (ann instanceof TCScalarVariableAnnotation scalarAnn) {
-                        if (!scalarAnn.args.isEmpty()) {
-                            causality = parseCausality(scalarAnn.args.getFirst());
+                        int argumentOffset = scalarAnn.args.size() == 3 ? 1 : 0;
+                        if (scalarAnn.args.size() > argumentOffset) {
+                            causality = parseCausality(scalarAnn.args.get(argumentOffset));
                         }
-                        if (scalarAnn.args.size() >= 2) {
-                            variability = parseVariability(scalarAnn.args.get(1));
+                        if (scalarAnn.args.size() >= argumentOffset + 2) {
+                            variability = parseVariability(scalarAnn.args.get(argumentOffset + 1));
+                        }
+                        if (scalarAnn.args.size() == 3 && scalarAnn.args.getFirst() instanceof TCStringLiteralExpression nameExpression) {
+                            modelDescriptionName = nameExpression.value.value;
                         }
                     }
                 }
@@ -177,7 +188,7 @@ public class FmuPacker {
             }
 
 
-            scalarVariables.add(new ScalarVariable(valueReference++, name, type, variability, causality, def, initialValue));
+            scalarVariables.add(new ScalarVariable(valueReference++, name, type, variability, causality, def, initialValue, modelDescriptionName));
         }
 
         return scalarVariables;
@@ -229,20 +240,23 @@ public class FmuPacker {
     public static String createModelDescription(String modelName, List<ScalarVariable> scalarVariables) {
         Objects.requireNonNull(modelName, "modelName");
         List<ScalarVariable> safeScalars = Objects.requireNonNullElseGet(scalarVariables, List::of);
+        Set<String> names = new HashSet<>();
+        for (ScalarVariable scalar : safeScalars) {
+            String name = Objects.requireNonNullElse(scalar.modelDescriptionName(), scalar.name());
+            if (!names.add(name)) {
+                throw new IllegalArgumentException("Duplicate FMI scalar variable name: " + name);
+            }
+        }
 
         String scalarXml = safeScalars.stream()
                 .map(FmuPacker::toScalarVariableXml)
                 .collect(Collectors.joining("\n"));
 
-        String outputsXml = safeScalars.stream()
-                .filter(scalar -> scalar.causality() == Causality.output)
-                .map(scalar -> "    <Outputs>\n      <Unknown index=\"" + (scalar.valueReference() + 1) + "\" dependencies=\"\"/>\n    </Outputs>")
-                .findFirst()
-                .map(first -> safeScalars.stream()
-                        .filter(scalar -> scalar.causality() == Causality.output)
-                        .map(scalar -> "      <Unknown index=\"" + (scalar.valueReference() + 1) + "\" dependencies=\"\"/>")
-                        .collect(Collectors.joining("\n", "    <Outputs>\n", "\n    </Outputs>")))
-                .orElse("");
+        String outputEntries = java.util.stream.IntStream.range(0, safeScalars.size())
+                .filter(index -> safeScalars.get(index).causality() == Causality.output)
+                .mapToObj(index -> "      <Unknown index=\"" + (index + 1) + "\" dependencies=\"\"/>")
+                .collect(Collectors.joining("\n"));
+        String outputsXml = outputEntries.isEmpty() ? "" : "    <Outputs>\n" + outputEntries + "\n    </Outputs>";
 
         return MODEL_DESCRIPTION_TEMPLATE.formatted(
                 escapeXml(modelName),
@@ -339,7 +353,7 @@ public class FmuPacker {
 
     public static void main(String[] args) throws Exception {
         // Keep the original three-positional-argument invocation working for existing scripts.
-        if (args.length >= 3 && !Set.of("init", "pack", "update").contains(args[0])
+        if (args.length >= 3 && !Set.of("init", "pack", "update", "view-rtlog").contains(args[0])
                 && !args[0].startsWith("-")) {
             List<String> translated = new ArrayList<>(List.of("pack", args[0], "--output", args[1], "--name", args[2]));
             translated.addAll(Arrays.asList(args).subList(3, args.length));
@@ -388,7 +402,7 @@ public class FmuPacker {
                         <ScalarVariable name="%s" valueReference="%d" causality="%s" variability="%s"%s>
                 %s
                         </ScalarVariable>""".formatted(
-                escapeXml(scalar.name()),
+                escapeXml(Objects.requireNonNullElse(scalar.modelDescriptionName(), scalar.name())),
                 scalar.valueReference(),
                 scalar.causality(),
                 scalar.variability(),

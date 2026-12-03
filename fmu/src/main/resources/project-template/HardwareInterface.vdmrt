@@ -1,5 +1,8 @@
 class HardwareInterface
 
+-- A string may be prepended to the causality and variability arguments to set
+-- a custom model-description name.
+
 values
     -- @ScalarVariable(<parameter>, <fixed>)
     public gain : RealPort = new RealPort(2.0);

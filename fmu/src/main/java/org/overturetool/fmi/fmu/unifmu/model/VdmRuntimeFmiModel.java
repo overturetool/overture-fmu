@@ -3,15 +3,21 @@ package org.overturetool.fmi.fmu.unifmu.model;
 import com.fujitsu.vdmj.in.definitions.INClassList;
 import com.fujitsu.vdmj.in.definitions.INSystemDefinition;
 import com.fujitsu.vdmj.mapper.ClassMapper;
+import com.fujitsu.vdmj.messages.RTLogger;
 import com.fujitsu.vdmj.scheduler.*;
 import com.fujitsu.vdmj.tc.definitions.TCClassList;
 import com.fujitsu.vdmj.in.INNode;
 import com.fujitsu.vdmj.values.*;
 import org.intocps.unifmu.protocol.Fmi2Messages;
 import org.overturetool.fmi.fmu.unifmu.FmuPacker;
+import org.overturetool.fmi.fmu.unifmu.RtLogHtml;
+import org.overturetool.fmi.fmu.unifmu.VdmSettings;
 import org.overturetool.fmi.fmu.vdmj.FmiCoSimClassInterpreter;
 
+import java.io.IOException;
 import java.net.URI;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
@@ -31,8 +37,9 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
     Double time = (double) 0;
     double lastCommunicationPoint = 0;
     double lastStepSize = 0;
-    CrescendoStateType protocolState = CrescendoStateType.None;
+    ModelStateType protocolState = ModelStateType.None;
     private FmiCoSimClassInterpreter interpreter = null;
+    private Path rtLogFile;
 
     public VdmRuntimeFmiModel(final List<Path> discoveredVdmrtFiles) {
         super(discoveredVdmrtFiles);
@@ -148,8 +155,8 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
         return null;
     }
 
-    boolean checkStats(CrescendoStateType... st) {
-        for (CrescendoStateType crescendoStateType : st) {
+    boolean checkStats(ModelStateType... st) {
+        for (ModelStateType crescendoStateType : st) {
             if (crescendoStateType == protocolState) {
                 return true;
             }
@@ -160,7 +167,7 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
     @Override
     public Fmi2Status fmi2DoStep(double current_time, double step_size, boolean noStepPrior) {
 
-        if (!checkStats(CrescendoStateType.Initialized)) {
+        if (!checkStats(ModelStateType.Initialized)) {
             return fatal;
         }
 
@@ -233,31 +240,74 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
 
     @Override
     public Fmi2Status fmi2ExitInitializationMode() {
-        try {
-            typeCheck();
-            System.out.println("fmi2ExitInitializationMode");
-        } catch (Exception e) {
-            throw new RuntimeException(e);
+        if (protocolState != ModelStateType.None) {
+            fmiLog(LogCategory.LogError, Fmi2Status.Error, "VDM runtime has already left initialization mode");
+            return Fmi2Status.Error;
         }
-
-        TCClassList checkedClasses = tcClassList;
-
+        applyVdmSettings();
         try {
+            if (!init(true)) {
+                fmiLog(LogCategory.LogError, Fmi2Status.Error, "VDM specification failed parsing or type checking");
+                return Fmi2Status.Error;
+            }
 
+            String logDirectory = (String) vdmSettings.get(VdmSettings.RT_LOG_PREFIX_REFERENCE);
+            if (logDirectory.isEmpty()) {
+                RTLogger.enable(false);
+            } else {
+                String instanceName = modelName == null ? "instance" : modelName;
+                String logName = URLEncoder.encode(instanceName, StandardCharsets.UTF_8) + ".logrt";
+                rtLogFile = Path.of(logDirectory).resolve(logName);
+                RTLogger.setLogfileName(rtLogFile.toFile());
+            }
+
+            TCClassList checkedClasses = tcClassList;
             INClassList inClassList = ClassMapper.getInstance(INNode.MAPPINGS).init().convert(checkedClasses);
             this.interpreter = new FmiCoSimClassInterpreter(inClassList, checkedClasses);
             this.interpreter.start();
 
-            protocolState = CrescendoStateType.Initialized;
+            freezeVdmSettings();
+            protocolState = ModelStateType.Initialized;
             return Fmi2Status.OK;
         } catch (Exception e) {
-            throw new RuntimeException(e);
+            RTLogger.enable(false);
+            rtLogFile = null;
+            logger.error("Failed to initialize VDM runtime", e);
+            fmiLog(LogCategory.LogError, Fmi2Status.Error, "Failed to initialize VDM runtime: " + e.getMessage());
+            return Fmi2Status.Error;
         }
     }
 
-    enum CrescendoStateType {
+    enum ModelStateType {
         None, Instantiated, Initialized, Stepping, Terminated
     }
 
+
+    @Override
+    public Fmi2Status fmi2Terminate() {
+        super.fmi2Terminate();
+        if (this.interpreter != null) {
+            try {
+                this.interpreter.stop();
+            } catch (IllegalStateException e) {
+                logger.error("Failed to stop VDM runtime", e);
+                fmiLog(LogCategory.LogError, Fmi2Status.Error, e.getMessage());
+                return Fmi2Status.Error;
+            }
+            this.interpreter = null;
+        }
+        RTLogger.enable(false);
+        protocolState = ModelStateType.Terminated;
+        if (rtLogFile != null) {
+            try {
+                RtLogHtml.generate(rtLogFile);
+            } catch (IOException e) {
+                logger.error("Failed to generate RT log visualization for {}", rtLogFile, e);
+                fmiLog(LogCategory.LogError, Fmi2Status.Error, "Failed to generate RT log visualization: " + e.getMessage());
+                return Fmi2Status.Error;
+            }
+        }
+        return Fmi2Status.OK;
+    }
 
 }

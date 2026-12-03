@@ -78,8 +78,11 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
 
     protected void initialize() {
         VdmjUtils.init();
+        applyVdmSettings();
         try {
-            init();
+            if (!init(false)) {
+                throw new IllegalArgumentException("VDM specification failed parsing or type checking");
+            }
         } catch (Exception e) {
             throw new RuntimeException(e);
         }
@@ -95,7 +98,7 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
                     if (def.getKey().equals(entry.name())) {
                         if (def.getValue() instanceof TCInstanceVariableDefinition idef) {
                             if (idef.expression instanceof TCNewExpression nexp && nexp.args != null && nexp.args.size() == 1) {
-                                System.out.println("Found match: " + def);
+//                                System.out.println("Found match: " + def);
                                 var value = nexp.args.getFirst();
                                 Object val = null;
                                 if (value instanceof TCRealLiteralExpression rle) {
@@ -140,15 +143,27 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
 
     }
 
-    protected void init() throws Exception {
+    protected boolean init() throws Exception {
+        return init(false);
+    }
 
-        if (parse() && typeCheck()) {
-            System.out.println("Typechecked.");
+    protected boolean init(boolean restoreParameters) throws Exception {
+        if (!parse()) {
+            return false;
+        }
 
-            var hwDefOpt = astClassList.stream().filter(Objects::nonNull).filter(cdef -> cdef.name.name.equals("HardwareInterface")).findAny();
+        var hwDefOpt = astClassList.stream().filter(Objects::nonNull).filter(cdef -> cdef.name.name.equals("HardwareInterface")).findAny();
+        hwDefOpt.ifPresent(astClassDefinition -> astHardwareInterfaceValueDefinition = astClassDefinition.definitions.stream()
+                .filter(def -> def.annotations != null && def.annotations.stream().anyMatch(an -> an instanceof ASTScalarVariableAnnotation))
+                .toList());
+        if (restoreParameters) {
+            reapplyModelParameters();
+        }
 
-            if (!hwDefOpt.isPresent()) {
-                return;
+        if (typeCheck()) {
+
+            if (hwDefOpt.isEmpty()) {
+                return true;
             }
             var hwDef = hwDefOpt.get();
 
@@ -159,7 +174,7 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
 
             if (hwiDef.isEmpty()) {
                 //we have no connection to the outside
-                return;
+                return true;
             }
 
             var valueScalars = tcClassList.stream().flatMap(c -> c.getDefinitions().stream().filter(d -> d instanceof TCLocalDefinition vd && vd.valueDefinition != null && vd.valueDefinition.annotations.stream().anyMatch(a -> a instanceof TCScalarVariableAnnotation))).collect(Collectors.toMap(d -> d.name.getExplicit(true), Function.identity()));
@@ -167,7 +182,9 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
 
             this.astHardwareInterfaceInstanceVariableDefinition = variableScalars;
             this.astHardwareInterfaceValueDefinition = hwDef.definitions.stream().filter(def -> def.annotations != null && def.annotations.stream().anyMatch(an -> an instanceof ASTScalarVariableAnnotation) && valueScalars.values().stream().anyMatch(vd -> vd.name.getLex().equals(lexName.apply(def)))).toList();
+            return true;
         }
+        return false;
     }
 
     @Override
@@ -246,7 +263,6 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
             if (lexName.apply(def).name.equals(var.name().substring(var.name().indexOf(".") + 1))) {
                 if (def instanceof ASTValueDefinition vdef) {
                     if (vdef.exp instanceof ASTNewExpression nexp) {
-                        System.out.println("Found match: " + def);
                         nexp.args.clear();
                         LexLocation location = new LexLocation(new File("Runtime"), "Runtime", 0, 0, 0, 0);
                         if (value instanceof String sval) {

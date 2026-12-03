@@ -1,0 +1,515 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VDM-RT trace viewer</title>
+<style>
+  :root { color-scheme: light; font-family: system-ui, sans-serif; color: #203047; background: #f3f6fa; }
+  body { margin: 0; }
+  header { background: #18304a; color: white; padding: 1rem 1.5rem; }
+  h1 { margin: 0; font-size: 1.4rem; }
+  main { max-width: 1500px; margin: auto; padding: 1rem; }
+  .panel { background: white; border: 1px solid #d5deea; border-radius: 8px; padding: 1rem; margin-bottom: 1rem; }
+  .controls, .tabs, .stats, .legend { display: flex; flex-wrap: wrap; gap: .6rem; align-items: center; }
+  .stats { gap: 1.5rem; margin-bottom: .8rem; }
+  label { display: flex; gap: .35rem; align-items: center; }
+  input, select, button { font: inherit; border: 1px solid #aebccd; border-radius: 4px; padding: .35rem; background: white; }
+  input[type=number] { width: 10rem; }
+  input[type=range] { width: min(28rem, 100%); }
+  button { cursor: pointer; }
+  button[aria-selected=true] { background: #245c8d; color: white; }
+  button:disabled { cursor: default; opacity: .5; }
+  .tabs { margin-bottom: 1rem; }
+  .hint { color: #506177; font-size: .9rem; }
+  .warning { color: #9c3d12; }
+  .scroll { overflow: auto; }
+  svg { display: block; }
+  svg text { fill: #203047; font: 12px system-ui, sans-serif; }
+  svg .event-label { font: 13px system-ui, sans-serif; }
+  svg .axis-label { font: 12px ui-monospace, monospace; }
+  svg .interactive { cursor: pointer; }
+  svg .muted { fill: #63758a; }
+  svg .line { stroke: #b6c3d3; stroke-width: 1; }
+  svg .grid { stroke: #e3eaf1; stroke-width: 1; }
+  svg .cpu { fill: #e7f1fb; stroke: #6c93b5; }
+  svg .bus { fill: #fcf1d8; stroke: #bf944b; }
+  table { border-collapse: collapse; width: 100%; font-size: .86rem; }
+  th, td { border-bottom: 1px solid #e3eaf1; padding: .35rem .5rem; text-align: left; vertical-align: top; }
+  td:last-child { white-space: pre-wrap; overflow-wrap: anywhere; }
+  th { position: sticky; top: 0; background: white; }
+  .events { max-height: 30rem; }
+  .diagram { border: 1px solid #d5deea; background: #fff; max-height: 45rem; }
+  .legend span { white-space: nowrap; }
+  .key { display: inline-block; min-width: 1.4rem; font-weight: bold; text-align: center; }
+  .selected { border-left: 4px solid #245c8d; padding: .5rem .75rem; background: #f3f6fa; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<header><h1>VDM-RT trace viewer</h1><div>Offline architecture, execution and scheduling explorer</div></header>
+<main>
+  <div id="error" class="panel warning hidden" role="alert"></div>
+  <section class="panel">
+    <div class="stats" id="summary"></div>
+    <div class="tabs" role="tablist" aria-label="Trace views">
+      <button type="button" data-view="architecture" aria-selected="false">Architecture</button>
+      <button type="button" data-view="overview" aria-selected="true">Execution overview</button>
+      <button type="button" data-view="cpu" aria-selected="false">CPU detail</button>
+    </div>
+    <div class="controls">
+      <label>Start (ns) <input id="start" type="number" step="1"></label>
+      <label>Window (ns) <input id="window" type="number" min="1" step="1"></label>
+      <button id="previous" type="button">Previous</button>
+      <button id="next" type="button">Next</button>
+      <button id="play" type="button">Play</button>
+      <label>Speed <select id="speed"><option value="0.1">0.1x</option><option value="1" selected>1x</option><option value="10">10x</option><option value="100">100x</option></select></label>
+      <label>Position <input id="position" type="range" min="0" max="1000" value="0"></label>
+      <label id="cpu-label">CPU <select id="cpu"></select></label>
+    </div>
+    <p class="hint">Times are VDM-RT nanoseconds. Replay moves the time window through recorded events; it does not rerun the model. Click any symbol to inspect its original log entry.</p>
+    <p id="status" class="hint"></p>
+    <div class="legend">
+      <span><b class="key" style="color:#16803c">+</b> thread created</span>
+      <span><b class="key" style="color:#245c8d">&gt;</b> swap in</span>
+      <span><b class="key" style="color:#b45309">!</b> delayed swap in</span>
+      <span><b class="key" style="color:#245c8d">&lt;</b> swap out</span>
+      <span><b class="key" style="color:#b42318">×</b> thread ended</span>
+      <span><b class="key" style="color:#1d4ed8">R/A/C</b> operation requested / activated / completed</span>
+      <span><b class="key" style="color:#087d65">↔</b> message / reply direction</span>
+      <span><b class="key" style="color:#087d65">•</b> bus event without a local direction</span>
+    </div>
+    <div class="controls">
+      <button id="chart-prev" type="button">Previous events</button>
+      <button id="chart-next" type="button">Next events</button>
+      <span id="chart-page" class="hint"></span>
+      <button id="first-delay" type="button">Find first delayed swap-in</button>
+    </div>
+    <div class="scroll diagram"><svg id="chart" role="img" aria-label="Trace visualization"></svg></div>
+    <p id="selection" class="selected">Select an event in the diagram or table to see its meaning and raw log entry.</p>
+  </section>
+  <section class="panel">
+    <div class="controls"><h2>Events in window</h2>
+      <label>Filter <input id="filter" type="search" placeholder="type, operation, thread..."></label>
+      <button id="event-prev" type="button">Previous page</button>
+      <button id="event-next" type="button">Next page</button>
+      <span id="event-count" class="hint"></span>
+    </div>
+    <div class="scroll events"><table><thead><tr><th>Time (ns)</th><th>Event</th><th>CPU</th><th>Details (click to inspect)</th></tr></thead><tbody id="events"></tbody></table></div>
+  </section>
+</main>
+<script>
+"use strict";
+(() => {
+  const encoded = "__VDM_RT_LOG_BASE64__";
+  const $ = id => document.getElementById(id);
+  const svgNS = "http://www.w3.org/2000/svg";
+  const chartPageSize = 40, pageSize = 100;
+  const colors = { delay: "#b45309", message: "#087d65", thread: "#245c8d", operation: "#1d4ed8", other: "#68778a" };
+  const state = { view: "overview", page: 0, chartPage: 0, playing: false, lastFrame: 0 };
+  let events = [], cpus = new Map(), buses = new Map(), deployments = new Map(), messageById = new Map();
+  let start = 0n, windowSize = 1n, min = 0n, max = 0n;
+
+  function parseLine(line, index) {
+    const match = /^(\S+)\s+->\s*(.*)$/.exec(line);
+    if (!match) return null;
+    const fields = {};
+    const re = /([A-Za-z][\w]*):\s*("(?:\\.|[^"\\])*"|\{[^}]*\}|\[[^\]]*\]|[^\s]+)/g;
+    for (const part of match[2].matchAll(re)) {
+      fields[part[1]] = part[2].startsWith('"') ? part[2].slice(1, -1) : part[2];
+    }
+    if (!/^-?\d+$/.test(fields.time || "")) return null;
+    return { type: match[1], fields, time: BigInt(fields.time), line, index };
+  }
+  function color(e) {
+    if (e.type === "DelayedThreadSwapIn") return colors.delay;
+    if (/^(Message|Reply)/.test(e.type)) return colors.message;
+    if (/^Op/.test(e.type)) return colors.operation;
+    if (e.type === "ThreadCreate") return "#16803c";
+    if (e.type === "ThreadKill") return "#b42318";
+    if (/^Thread/.test(e.type)) return colors.thread;
+    return colors.other;
+  }
+  function add(tag, attrs, parent, text) {
+    const el = document.createElementNS(svgNS, tag);
+    for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+    if (text !== undefined) el.textContent = text;
+    parent.appendChild(el);
+    return el;
+  }
+  function tooltip(el, text) { add("title", {}, el, text); }
+  function cpuName(id) { return (cpus.get(id) || {}).name || (id === "0" ? "virtual CPU 0" : "CPU " + id); }
+  function eventCpu(e, id) { return e.fields.cpunm === id || e.fields.fromcpu === id || e.fields.tocpu === id; }
+  function busName(id) { return (buses.get(id) || {}).name || (id === "0" ? "virtual BUS 0" : "BUS " + id); }
+  function objectName(id, name) {
+    if (!id || id === "nil") return null;
+    const obj = deployments.get(id);
+    return (name && name !== "nil" ? name : obj?.name || "object") + " #" + id;
+  }
+  function symbol(e) {
+    return ({ ThreadCreate: "+", ThreadSwapIn: ">", DelayedThreadSwapIn: "!", ThreadSwapOut: "<",
+      ThreadKill: "×", OpRequest: "R", OpActivate: "A", OpCompleted: "C",
+      MessageRequest: "•", ReplyRequest: "•", MessageActivate: "•", MessageCompleted: "•" })[e.type] || "•";
+  }
+  function describe(e) {
+    const f = e.fields, thread = f.id ? "thread #" + f.id : "";
+    const op = f.opname || (f.origmsgid && messageById.get(f.origmsgid)?.opname) || "operation";
+    const target = objectName(f.objref, f.clnm);
+    switch (e.type) {
+      case "ThreadCreate": return `Create ${f.period === "true" ? "periodic " : ""}${thread}${target ? " on " + target : ""}`;
+      case "ThreadSwapIn": return `Swap in ${thread}${target ? " on " + target : ""}`;
+      case "DelayedThreadSwapIn": return `Swap in ${thread} late by ${f.delay} ns (${Number(f.delay) / 1e6} ms)${target ? " on " + target : ""}`;
+      case "ThreadSwapOut": return `Swap out ${thread}${target ? " on " + target : ""}`;
+      case "ThreadKill": return `End ${thread}`;
+      case "OpRequest": return `Request ${op}${target ? " on " + target : ""} · ${thread}`;
+      case "OpActivate": return `Activate ${op}${target ? " on " + target : ""} · ${thread}`;
+      case "OpCompleted": return `Complete ${op}${target ? " on " + target : ""} · ${thread}`;
+      case "MessageRequest": return `Send call ${op}: ${cpuName(f.fromcpu)} → ${busName(f.busid)} → ${cpuName(f.tocpu)} · message #${f.msgid}`;
+      case "ReplyRequest": return `Send reply to ${op}: ${cpuName(f.fromcpu)} → ${busName(f.busid)} → ${cpuName(f.tocpu)} · message #${f.msgid}`;
+      case "MessageActivate": return `Message #${f.msgid} starts transmission on ${busName(f.busid)}`;
+      case "MessageCompleted": return `Message #${f.msgid} delivered to ${cpuName(f.tocpu)} from ${busName(f.busid)}`;
+      default: return e.type + (target ? " · " + target : "");
+    }
+  }
+  function selectEvent(e) {
+    $("selection").textContent = `${e.time} ns — ${describe(e)}\n${e.line}`;
+  }
+  function interactive(el, e) {
+    el.classList.add("interactive");
+    el.setAttribute("tabindex", "0");
+    tooltip(el, `${e.time} ns — ${describe(e)}\n${e.line}`);
+    el.addEventListener("click", () => selectEvent(e));
+    el.addEventListener("keydown", event => { if (event.key === "Enter" || event.key === " ") selectEvent(e); });
+    return el;
+  }
+  function widthTime() { return max > min ? max - min : 1n; }
+  function clampStart(value) { return value < min ? min : value > max ? max : value; }
+  function syncControls() {
+    $("start").value = start.toString();
+    $("window").value = windowSize.toString();
+    $("position").value = String(Number((start - min) * 1000n / widthTime()));
+    $("cpu-label").classList.toggle("hidden", state.view !== "cpu");
+  }
+  function rangeEvents() { return events.filter(e => e.time >= start && e.time < start + windowSize); }
+  function renderArchitecture() {
+    const chart = $("chart");
+    const entries = [...cpus.entries()];
+    const busEntries = [...buses.entries()];
+    const w = Math.max(900, entries.length * 190);
+    const h = Math.max(300, 225 + busEntries.length * 55);
+    chart.setAttribute("width", w); chart.setAttribute("height", h);
+    const positions = new Map();
+    entries.forEach(([id, cpu], i) => {
+      const x = 25 + i * (w - 50) / Math.max(1, entries.length);
+      positions.set(id, x + 70);
+      const box = add("rect", { x, y: 30, width: 140, height: 66, rx: 5, class: "cpu" }, chart);
+      const objects = [...deployments.values()].filter(object => object.cpu === id);
+      tooltip(box, "CPU " + id + (cpu.system ? " in " + cpu.system : "") + "\n" +
+        objects.map(object => object.name + " #" + object.id).join("\n"));
+      add("text", { x: x + 10, y: 52 }, chart, cpuName(id));
+      add("text", { x: x + 10, y: 73, class: "muted" }, chart, "CPU " + id + " · " + objects.length + " objects");
+    });
+    busEntries.forEach(([id, bus], i) => {
+      const y = 155 + i * 55;
+      const linked = [...bus.cpus].filter(cpu => positions.has(cpu));
+      if (linked.length) {
+        const x1 = Math.min(...linked.map(cpu => positions.get(cpu)));
+        const x2 = Math.max(...linked.map(cpu => positions.get(cpu)));
+        add("line", { x1: Math.min(165, x1), y1: y, x2: Math.max(165, x2), y2: y, class: "line" }, chart);
+        linked.forEach(cpu => add("line", { x1: positions.get(cpu), y1: 96, x2: positions.get(cpu), y2: y, class: "line" }, chart));
+      }
+      add("rect", { x: 25, y: y - 16, width: 140, height: 32, rx: 5, class: "bus" }, chart);
+      add("text", { x: 35, y: y + 4 }, chart, bus.name || (id === "0" ? "virtual BUS 0" : "BUS " + id));
+    });
+    if (!busEntries.length) add("text", { x: 25, y: 155, class: "muted" }, chart, "No bus declarations or messages recorded.");
+    add("text", { x: 25, y: h - 20, class: "muted" }, chart, "Bus connections include recorded messages; absence of a connection does not prove it cannot exist.");
+    $("status").textContent = "Architecture is inferred from declarations, deployments and observed messages in the complete trace.";
+  }
+  function timelineEvents(selected) {
+    return selected.filter(e => /^(Thread|DelayedThread|Op|Message|Reply)/.test(e.type) &&
+      (state.view !== "cpu" || eventCpu(e, $("cpu").value)));
+  }
+  function arrow(chart, x1, y1, x2, y2, e, arrowColor = colors.message) {
+    const group = interactive(add("g", {}, chart), e);
+    add("line", { x1, y1, x2, y2, stroke: arrowColor, "stroke-width": 2 }, group);
+    const angle = Math.atan2(y2 - y1, x2 - x1);
+    const points = [0, 1, -1].map((side, i) => i === 0 ? `${x2},${y2}` :
+      `${x2 - 9 * Math.cos(angle) + side * 4 * Math.sin(angle)},${y2 - 9 * Math.sin(angle) - side * 4 * Math.cos(angle)}`).join(" ");
+    add("polygon", { points, fill: arrowColor }, group);
+  }
+  function marker(chart, x, y, e, direction) {
+    const group = interactive(add("g", {}, chart), e);
+    add("rect", { x: x - 11, y: y - 11, width: 22, height: 22, rx: 3,
+      fill: "#fff", stroke: color(e), "stroke-width": 1.5 }, group);
+    add("text", { x, y: y + 5, "text-anchor": "middle", style: `fill:${color(e)};font-weight:bold;font-size:15px` }, group, direction || symbol(e));
+  }
+  function overview(shown) {
+    const chart = $("chart"), left = 165, top = 55, spacing = 44, rowHeight = 64;
+    const rows = [...cpus.keys()].map(id => ({ key: "c" + id, label: cpuName(id) }))
+      .concat([...buses.keys()].map(id => ({ key: "b" + id, label: busName(id) })));
+    const width = Math.max(900, left + shown.length * spacing + 80), height = Math.max(220, top + rows.length * rowHeight + 85);
+    chart.setAttribute("width", width); chart.setAttribute("height", height);
+    const rowY = key => { const i = rows.findIndex(row => row.key === key); return i < 0 ? null : top + i * rowHeight; };
+    rows.forEach((row, i) => {
+      const y = top + i * rowHeight;
+      add("text", { x: left - 18, y: y + 4, "text-anchor": "end" }, chart, row.label);
+      add("line", { x1: left, y1: y, x2: width - 25, y2: y, class: "line", "stroke-dasharray": "4 4" }, chart);
+    });
+    shown.forEach((e, i) => {
+      const x = left + 24 + i * spacing, f = e.fields;
+      if (i === 0 || shown[i - 1].time !== e.time) {
+        add("line", { x1: x, y1: 18, x2: x, y2: height - 45, class: "grid" }, chart);
+        add("text", { x: x + 3, y: height - 27, class: "axis-label", transform: `rotate(45 ${x + 3} ${height - 27})` }, chart, e.time.toString());
+      }
+      const cpuY = rowY("c" + f.cpunm);
+      const busY = rowY("b" + f.busid);
+      if ((e.type === "MessageRequest" || e.type === "ReplyRequest") && busY !== null) {
+        const from = rowY("c" + f.fromcpu);
+        if (from !== null) arrow(chart, x, from, x, busY, e);
+        marker(chart, x, busY, e, from === null ? null : from < busY ? "↓" : "↑");
+      } else if (e.type === "MessageCompleted" && busY !== null) {
+        const to = rowY("c" + f.tocpu);
+        if (to !== null) arrow(chart, x, busY, x, to, e);
+        marker(chart, x, busY, e, to === null ? null : busY < to ? "↓" : "↑");
+      } else if (e.type === "MessageActivate" && busY !== null) {
+        marker(chart, x, busY, e);
+      } else if (cpuY !== null) marker(chart, x, cpuY, e);
+    });
+  }
+  function cpuDetail(shown) {
+    const chart = $("chart"), cpu = $("cpu").value, left = 820, laneWidth = 190, top = 90, rowHeight = 36, summaryX = 155;
+    const rows = [], seen = new Set();
+    function lane(key, label, type) { if (!seen.has(key)) { seen.add(key); rows.push({ key, label, type }); } }
+    for (const e of shown) {
+      const f = e.fields;
+      if (f.busid) lane("b" + f.busid, busName(f.busid), "bus");
+      const obj = objectName(f.objref, f.clnm);
+      if (obj && f.cpunm === cpu) {
+        const destination = deployments.get(f.objref);
+        lane("o" + f.objref, obj + (destination && destination.cpu !== cpu ? " (remote)" : ""), "cpu");
+      }
+      if (e.threadObject && f.cpunm === cpu) lane("o" + e.threadObject.id, e.threadObject.name, "cpu");
+      const messageThread = f.fromcpu === cpu ? e.callObject : f.tocpu === cpu ? e.calleeObject : null;
+      if (messageThread) lane("o" + messageThread.id, messageThread.name, "cpu");
+      const destination = deployments.get(f.objref);
+      if (f.tocpu === cpu && destination && destination.cpu === cpu) {
+        lane("o" + destination.id, objectName(destination.id, destination.name), "cpu");
+      }
+    }
+    lane("other", cpuName(cpu) + " / threads", "cpu");
+    const width = Math.max(1100, left + rows.length * laneWidth + 20), height = Math.max(180, top + shown.length * rowHeight + 20);
+    chart.setAttribute("width", width); chart.setAttribute("height", height);
+    const xFor = key => { const i = rows.findIndex(row => row.key === key); return i < 0 ? null : left + i * laneWidth + laneWidth / 2; };
+    rows.forEach((row, i) => {
+      const x = left + i * laneWidth + laneWidth / 2;
+      add("rect", { x: x - 85, y: 15, width: 170, height: 38, rx: 4, class: row.type }, chart);
+      add("text", { x, y: 39, "text-anchor": "middle" }, chart, row.label);
+      add("line", { x1: x, y1: 53, x2: x, y2: height - 10, class: "line", "stroke-dasharray": "4 4" }, chart);
+    });
+    add("text", { x: summaryX, y: 39, class: "muted" }, chart, "Event details");
+    shown.forEach((e, i) => {
+      const f = e.fields, y = top + i * rowHeight;
+      add("line", { x1: 10, y1: y, x2: width - 10, y2: y, class: "grid" }, chart);
+      add("text", { x: summaryX - 12, y: y + 4, "text-anchor": "end", class: "axis-label" }, chart, e.time.toString());
+      const busX = xFor("b" + f.busid);
+      const objX = f.cpunm === cpu && f.objref && f.objref !== "nil" ? xFor("o" + f.objref) : null;
+      const threadX = e.threadObject ? xFor("o" + e.threadObject.id) : null;
+      const messageThread = f.fromcpu === cpu ? e.callObject : f.tocpu === cpu ? e.calleeObject : null;
+      const destination = deployments.get(f.objref);
+      const destinationX = f.tocpu === cpu && destination && destination.cpu === cpu ? xFor("o" + destination.id) : null;
+      const messageX = messageThread ? xFor("o" + messageThread.id) : null;
+      const ownX = objX ?? threadX ?? destinationX ?? messageX ?? xFor("other");
+      if (busX !== null && (e.type === "MessageRequest" || e.type === "ReplyRequest") && f.fromcpu === cpu) {
+        arrow(chart, ownX, y, busX, y, e);
+        marker(chart, busX, y, e, ownX < busX ? "→" : "←");
+      } else if (busX !== null && e.type === "MessageCompleted" && f.tocpu === cpu) {
+        arrow(chart, busX, y, ownX, y, e);
+        marker(chart, busX, y, e, busX < ownX ? "→" : "←");
+      } else if (busX !== null && /^(Message|Reply)/.test(e.type)) marker(chart, busX, y, e);
+      else if (e.type === "OpRequest" && threadX !== null && objX !== null && threadX !== objX) {
+        arrow(chart, threadX, y, objX, y, e, colors.operation);
+        marker(chart, objX, y, e);
+      } else marker(chart, ownX, y, e);
+      const text = add("text", { x: summaryX, y: y + 5, class: "event-label",
+        style: `fill:${color(e)}` }, chart, describe(e));
+      interactive(text, e);
+    });
+  }
+  function renderTimeline(selected) {
+    const relevant = timelineEvents(selected);
+    const pages = Math.max(1, Math.ceil(relevant.length / chartPageSize));
+    state.chartPage = Math.min(state.chartPage, pages - 1);
+    const shown = relevant.slice(state.chartPage * chartPageSize, (state.chartPage + 1) * chartPageSize);
+    $("chart-prev").disabled = state.chartPage === 0;
+    $("chart-next").disabled = state.chartPage >= pages - 1;
+    $("chart-page").textContent = `${relevant.length} events · diagram page ${state.chartPage + 1} of ${pages}`;
+    $("status").textContent = state.view === "overview"
+      ? "CPUs and buses are horizontal lifelines. Time progresses left to right in log order; spacing separates events, so it is not proportional to elapsed time. Arrows show CPU-to-bus requests and bus-to-CPU deliveries."
+      : "Objects, buses and threads are vertical lifelines. Time progresses top to bottom in log order; events at the same time remain separate. R/A/C mark operation request, activation and completion.";
+    if (state.view === "overview") overview(shown); else cpuDetail(shown);
+  }
+  function renderEvents(selected) {
+    const filter = $("filter").value.toLowerCase(), cpu = $("cpu").value;
+    const matched = selected.filter(e => (state.view !== "cpu" || eventCpu(e, cpu)) && e.line.toLowerCase().includes(filter));
+    const pages = Math.max(1, Math.ceil(matched.length / pageSize));
+    state.page = Math.min(state.page, pages - 1);
+    $("events").replaceChildren();
+    for (const e of matched.slice(state.page * pageSize, (state.page + 1) * pageSize)) {
+      const tr = document.createElement("tr");
+      tr.style.cursor = "pointer";
+      tr.addEventListener("click", () => selectEvent(e));
+      for (const value of [e.time.toString(), e.type,
+        e.fields.cpunm ? cpuName(e.fields.cpunm) : e.fields.fromcpu ? cpuName(e.fields.fromcpu) : "", describe(e)]) {
+        const td = document.createElement("td");
+        td.textContent = value;
+        tr.appendChild(td);
+      }
+      $("events").appendChild(tr);
+    }
+    $("event-count").textContent = `${matched.length} events; page ${state.page + 1} of ${pages}`;
+    $("event-prev").disabled = state.page === 0;
+    $("event-next").disabled = state.page >= pages - 1;
+  }
+  function render() {
+    syncControls();
+    const selected = rangeEvents();
+    $("chart").replaceChildren();
+    const architecture = state.view === "architecture";
+    $("chart-prev").classList.toggle("hidden", architecture);
+    $("chart-next").classList.toggle("hidden", architecture);
+    $("chart-page").classList.toggle("hidden", architecture);
+    if (architecture) renderArchitecture(); else renderTimeline(selected);
+    renderEvents(selected);
+  }
+  function setStart(value) { start = clampStart(value); state.page = 0; state.chartPage = 0; render(); }
+  function stop() { state.playing = false; state.lastFrame = 0; $("play").textContent = "Play"; }
+  function tick(now) {
+    if (!state.playing) return;
+    if (state.lastFrame) {
+      if (now - state.lastFrame < 100) { requestAnimationFrame(tick); return; }
+      const delta = BigInt(Math.max(0, Math.round((now - state.lastFrame) * 1e6 * Number($("speed").value))));
+      setStart(start + delta);
+      if (start >= max) { stop(); return; }
+    }
+    state.lastFrame = now;
+    requestAnimationFrame(tick);
+  }
+  try {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const lines = new TextDecoder("utf-8").decode(bytes).split(/\r?\n/);
+    let ignored = 0;
+    const threads = new Map(), stacks = new Map();
+    lines.forEach((line, index) => {
+      if (!line.trim()) return;
+      const e = parseLine(line, index);
+      if (!e) { ignored++; return; }
+      if ((e.type === "MessageRequest" || e.type === "ReplyRequest") && e.fields.msgid) {
+        messageById.set(e.fields.msgid, e.fields);
+      } else if ((e.type === "MessageActivate" || e.type === "MessageCompleted") && messageById.has(e.fields.msgid)) {
+        e.fields = { ...messageById.get(e.fields.msgid), ...e.fields };
+      }
+      events.push(e);
+      const f = e.fields;
+      if (e.type === "ThreadCreate" && f.id && f.objref && f.objref !== "nil") {
+        threads.set(f.id, { id: f.objref, name: objectName(f.objref, f.clnm) });
+      }
+      if (/^(Thread|DelayedThread|Op)/.test(e.type)) {
+        const stack = stacks.get(f.id) || [];
+        e.threadObject = stack.at(-1) || threads.get(f.id);
+        if (e.type === "OpActivate" && f.objref && f.objref !== "nil") {
+          stack.push({ id: f.objref, name: objectName(f.objref, f.clnm) });
+          stacks.set(f.id, stack);
+        } else if (e.type === "OpCompleted" && stack.length) {
+          stack.pop();
+        }
+      }
+      for (const id of [f.cpunm, f.fromcpu, f.tocpu]) if (id && !cpus.has(id)) cpus.set(id, {});
+      if (e.type === "CPUdecl") cpus.set(f.id, { name: f.name, system: f.sys });
+      if (e.type === "DeployObj" && f.objref && f.cpunm) {
+        deployments.set(f.objref, { id: f.objref, cpu: f.cpunm, name: f.clnm || "object" });
+      }
+      if (e.type === "BUSdecl" && f.id) {
+        const bus = buses.get(f.id) || { cpus: new Set() };
+        bus.name = f.name;
+        for (const id of (f.topo || "").match(/\d+/g) || []) bus.cpus.add(id);
+        buses.set(f.id, bus);
+      }
+      if (f.busid) {
+        const bus = buses.get(f.busid) || { cpus: new Set() };
+        if (f.fromcpu) bus.cpus.add(f.fromcpu);
+        if (f.tocpu) bus.cpus.add(f.tocpu);
+        buses.set(f.busid, bus);
+      }
+    });
+    for (const e of events) {
+      e.callObject = threads.get(e.fields.callthr);
+      e.calleeObject = threads.get(e.fields.calleethr);
+      if (e.type === "ReplyRequest" || (e.fields.origmsgid && /^(MessageActivate|MessageCompleted)$/.test(e.type))) {
+        [e.callObject, e.calleeObject] = [e.calleeObject, e.callObject];
+      }
+    }
+    events.sort((a, b) => a.time < b.time ? -1 : a.time > b.time ? 1 : a.index - b.index);
+    if (events.length) { min = events[0].time; max = events[events.length - 1].time; }
+    start = min;
+    windowSize = widthTime() / 100n || 1n;
+    for (const id of cpus.keys()) {
+      const option = document.createElement("option"); option.value = id; option.textContent = cpuName(id); $("cpu").appendChild(option);
+    }
+    const delayed = events.filter(e => e.type === "DelayedThreadSwapIn").length;
+    $("first-delay").disabled = delayed === 0;
+    $("summary").textContent = `${events.length} events | ${cpus.size} CPUs | ${buses.size} buses | ${delayed} delayed swap-ins | ${min}–${max} ns` +
+      (ignored ? ` | ${ignored} unrecognized lines omitted` : "");
+    document.querySelectorAll("[data-view]").forEach(button => button.addEventListener("click", () => {
+      state.view = button.dataset.view; state.page = 0; state.chartPage = 0;
+      document.querySelectorAll("[data-view]").forEach(tab => tab.setAttribute("aria-selected", String(tab === button)));
+      render();
+    }));
+    $("start").addEventListener("change", () => {
+      const input = $("start");
+      input.setCustomValidity(/^-?\d+$/.test(input.value) ? "" : "Enter an integer time in nanoseconds.");
+      if (input.reportValidity()) setStart(BigInt(input.value));
+    });
+    $("window").addEventListener("change", () => {
+      const input = $("window");
+      const valid = /^\d+$/.test(input.value) && BigInt(input.value) > 0n;
+      input.setCustomValidity(valid ? "" : "Enter a positive integer window in nanoseconds.");
+      if (!input.reportValidity()) return;
+      windowSize = BigInt(input.value);
+      state.page = 0; state.chartPage = 0; render();
+    });
+    $("position").addEventListener("input", () => setStart(min + widthTime() * BigInt($("position").value) / 1000n));
+    $("previous").addEventListener("click", () => setStart(start - windowSize));
+    $("next").addEventListener("click", () => setStart(start + windowSize));
+    $("play").addEventListener("click", () => {
+      if (state.playing) { stop(); return; }
+      if (start >= max) setStart(min);
+      state.playing = true; $("play").textContent = "Pause"; requestAnimationFrame(tick);
+    });
+    $("cpu").addEventListener("change", () => { state.page = 0; state.chartPage = 0; render(); });
+    $("chart-prev").addEventListener("click", () => { state.chartPage--; render(); });
+    $("chart-next").addEventListener("click", () => { state.chartPage++; render(); });
+    $("first-delay").addEventListener("click", () => {
+      const event = events.find(e => e.type === "DelayedThreadSwapIn");
+      if (!event) return;
+      start = event.time;
+      state.view = "cpu"; state.page = 0; state.chartPage = 0;
+      $("cpu").value = event.fields.cpunm;
+      document.querySelectorAll("[data-view]").forEach(tab => tab.setAttribute("aria-selected", String(tab.dataset.view === "cpu")));
+      render();
+      const relevant = timelineEvents(rangeEvents());
+      const index = relevant.indexOf(event);
+      if (index >= 0) state.chartPage = Math.floor(index / chartPageSize);
+      render(); selectEvent(event);
+    });
+    $("filter").addEventListener("input", () => { state.page = 0; renderEvents(rangeEvents()); });
+    $("event-prev").addEventListener("click", () => { state.page--; renderEvents(rangeEvents()); });
+    $("event-next").addEventListener("click", () => { state.page++; renderEvents(rangeEvents()); });
+    render();
+  } catch (error) {
+    $("error").textContent = "Cannot load RT trace: " + error.message;
+    $("error").classList.remove("hidden");
+  }
+})();
+</script>
+</body>
+</html>
