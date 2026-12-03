@@ -33,10 +33,6 @@ public class VdmjUtils {
         Properties.annotations_debug = true;
         Properties.annotations_packages += ";" + ASTScalarVariableAnnotation.class.getPackageName();
         Properties.mapping_search_path = "/" + ASTScalarVariableAnnotation.class.getPackageName().replace('.', '/');
-        boolean disableRtLog = true;
-        boolean disableCoverage = false;
-        boolean disableOptimization = false;
-
         Settings.dialect = Dialect.VDM_RT;
         Settings.filecharset = StandardCharsets.UTF_8;
     }

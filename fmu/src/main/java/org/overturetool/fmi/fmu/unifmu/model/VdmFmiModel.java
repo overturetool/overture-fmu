@@ -98,7 +98,6 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
                     if (def.getKey().equals(entry.name())) {
                         if (def.getValue() instanceof TCInstanceVariableDefinition idef) {
                             if (idef.expression instanceof TCNewExpression nexp && nexp.args != null && nexp.args.size() == 1) {
-//                                System.out.println("Found match: " + def);
                                 var value = nexp.args.getFirst();
                                 Object val = null;
                                 if (value instanceof TCRealLiteralExpression rle) {
