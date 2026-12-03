@@ -53,10 +53,10 @@ def properties(manifest):
     return result
 
 
-def set_version(manifest, version):
+def set_version(manifest, version, changelist=""):
     parse_version(version)
     properties(manifest)
-    for name, value in (("revision", version), ("sha1", ""), ("changelist", "")):
+    for name, value in (("revision", version), ("sha1", ""), ("changelist", changelist)):
         pattern = rf"<{name}(?:\s*/>|>[^<]*</{name}>)"
         manifest, count = re.subn(pattern, f"<{name}>{value}</{name}>", manifest)
         if count != 1:
@@ -68,6 +68,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--prepare", action="store_true", help="Update the root POM for a release")
+    mode.add_argument("--prepare-development", action="store_true",
+                      help="Update the root POM to the next development snapshot")
     mode.add_argument("--build-version", help="Validate and normalize an explicit build version without editing the POM")
     parser.add_argument("--version", help="Explicit release version (requires --prepare)")
     args = parser.parse_args()
@@ -84,6 +86,10 @@ def main():
             tags = subprocess.check_output(["git", "tag", "--list"], cwd=ROOT, text=True).splitlines()
             version = select_version(props["revision"], tags, args.version)
             path.write_text(set_version(manifest, version), encoding="utf-8")
+        elif args.prepare_development:
+            tags = subprocess.check_output(["git", "tag", "--list"], cwd=ROOT, text=True).splitlines()
+            version = select_version(props["revision"], tags, "")
+            path.write_text(set_version(manifest, version, "-SNAPSHOT"), encoding="utf-8")
         else:
             version = props["revision"] + props["sha1"] + props["changelist"]
         print(version)

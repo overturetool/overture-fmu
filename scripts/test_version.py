@@ -74,6 +74,21 @@ class VersionTest(unittest.TestCase):
             self.assertEqual(properties(pom.read_text(encoding="utf-8")),
                              {"revision": "0.4.0", "sha1": "", "changelist": ""})
 
+    def test_prepare_development_command_selects_next_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pom = root / "pom.xml"
+            pom.write_text(set_version(MANIFEST, "2.0.0"), encoding="utf-8")
+            output = io.StringIO()
+            with patch("version.ROOT", root), \
+                    patch("sys.argv", ["version.py", "--prepare-development"]), \
+                    patch("version.subprocess.check_output", return_value="v0.2.20\nv2.0.0\n"), \
+                    redirect_stdout(output):
+                main()
+            self.assertEqual(output.getvalue(), "2.0.1\n")
+            self.assertEqual(properties(pom.read_text(encoding="utf-8")),
+                             {"revision": "2.0.1", "sha1": "", "changelist": "-SNAPSHOT"})
+
     def test_explicit_build_version_does_not_change_pom(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

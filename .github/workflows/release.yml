@@ -95,6 +95,16 @@ jobs:
           git push origin "refs/tags/$RELEASE_TAG"
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
+      - name: Prepare and push next development version
+        id: development
+        run: |
+          version=$(python3 scripts/version.py --prepare-development)
+          git add pom.xml
+          git commit -m "Prepare for development $version" \
+            -m "Co-authored-by: Copilot <223556219+Copilot@users.noreply.github.com>"
+          git push origin "HEAD:refs/heads/$GITHUB_REF_NAME"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -114,7 +124,7 @@ jobs:
         run: gh release edit "$RELEASE_TAG" --draft=false
 
       - name: Remove failed draft and tag owned by this run
-        if: ${{ failure() && steps.tag.outputs.sha != '' }}
+        if: ${{ failure() && steps.tag.outputs.sha != '' && steps.development.outputs.sha == '' }}
         uses: actions/github-script@v8
         env:
           RELEASE_TAG: ${{ steps.version.outputs.tag }}
