@@ -29,22 +29,12 @@ import java.util.Map;
 public class VdmjUtils {
 
     public static void init(){
-        Settings.prechecks = true;
-        Settings.postchecks = true;
-        Settings.invchecks = true;
-        Settings.dynamictypechecks = true;
-        Settings.measureChecks = true;
         Settings.annotations = true;
         Properties.annotations_debug = true;
         Properties.annotations_packages += ";" + ASTScalarVariableAnnotation.class.getPackageName();
         Properties.mapping_search_path = "/" + ASTScalarVariableAnnotation.class.getPackageName().replace('.', '/');
-        boolean disableRtLog = true;
-        boolean disableCoverage = false;
-        boolean disableOptimization = false;
-
         Settings.dialect = Dialect.VDM_RT;
         Settings.filecharset = StandardCharsets.UTF_8;
-        Settings.verbose = true;
     }
 
     public static Map.Entry<ASTClassList, Boolean> parse(final List<Path> discoveredVdmrtFiles) {

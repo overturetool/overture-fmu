@@ -2,10 +2,12 @@ package org.overturetool.fmi.fmu.vdmj;
 
 import com.fujitsu.vdmj.in.INNode;
 import com.fujitsu.vdmj.in.definitions.INClassList;
+import com.fujitsu.vdmj.messages.RTLogger;
 import com.fujitsu.vdmj.runtime.ClassInterpreter;
 import com.fujitsu.vdmj.scheduler.MainThread;
 import com.fujitsu.vdmj.scheduler.ResourceScheduler;
 import com.fujitsu.vdmj.scheduler.RunState;
+import com.fujitsu.vdmj.scheduler.SchedulableThread;
 import com.fujitsu.vdmj.scheduler.SystemClock;
 import com.fujitsu.vdmj.tc.definitions.TCClassList;
 import com.fujitsu.vdmj.util.Utils;
@@ -22,7 +24,10 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
     private long currentTime;
     private long nextSchedulableActionTime = 0L;
     private boolean interpreterRunning = false;
+    private volatile boolean stopping = false;
     private Thread interpreterThread = null;
+
+    public static String rtLogFilePrefix = null;
 
     public FmiCoSimClassInterpreter(INClassList executableClasses, TCClassList checkedClasses) throws Exception {
         super(executableClasses, checkedClasses);
@@ -67,7 +72,7 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
             this.interpreterThread = new Thread(() -> {
                 try {
                     synchronized (stepLock) {
-                        while (!interpreterRunning) {
+                        while (!interpreterRunning && !stopping) {
                             try {
                                 stepLock.wait();
                             } catch (InterruptedException e) {
@@ -76,11 +81,18 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
                             }
                         }
                     }
+                    if (stopping) {
+                        return;
+                    }
                     this.execute("new World().run()");
                 } catch (Exception e) {
-                    throw new RuntimeException(e);
+                    if (!stopping) {
+                        throw new RuntimeException(e);
+                    }
                 }
             });
+
+
             this.interpreterThread.start();
             long after = System.currentTimeMillis();
             Utils.mapperStats(after - before, INNode.MAPPINGS);
@@ -91,14 +103,39 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
     }
 
     public void stop() {
+        stopping = true;
+        var allThreads = SchedulableThread.getAllThreads();
+        java.util.List<SchedulableThread> threads;
+        synchronized (allThreads) {
+            threads = java.util.List.copyOf(allThreads);
+        }
+        SchedulableThread.terminateAll();
+        synchronized (stepLock) {
+            stepLock.notifyAll();
+        }
         if (this.interpreterThread != null && this.interpreterThread.isAlive()) {
-            this.interpreterThread.interrupt();
             try {
-                this.interpreterThread.join();
+                this.interpreterThread.join(5000);
+                if (this.interpreterThread.isAlive()) {
+                    throw new IllegalStateException("VDM interpreter did not stop");
+                }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while stopping VDM interpreter", e);
             }
         }
+        for (Thread thread : threads) {
+            try {
+                thread.join(5000);
+                if (thread.isAlive()) {
+                    throw new IllegalStateException("VDM thread did not stop: " + thread.getName());
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                throw new IllegalStateException("Interrupted while stopping VDM thread", e);
+            }
+        }
+
     }
 
     /**
@@ -152,7 +189,7 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
                         idle = false;
                     }
 
-                } while (!idle && main.getRunState() != RunState.COMPLETE && main.getException() == null);
+                } while (!stopping && !idle && main.getRunState() != RunState.COMPLETE && main.getException() == null);
             } catch (Exception e) {
                 throw new RuntimeException("Scheduler error: " + e.getMessage(), e);
             }
@@ -160,7 +197,9 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
 
 
         private boolean canAdvanceTime(long newTime) {
-            if (newTime <= nextSimulationStop) {
+            if (stopping) {
+                return false;
+            } else if (newTime <= nextSimulationStop) {
                 return true;
             } else {
                 notifyAndWaitForStepLock();

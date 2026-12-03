@@ -36,6 +36,7 @@
                         <target>21</target>
                         <release>21</release>
                         <encoding>UTF-8</encoding>
+                        <proc>full</proc>
                     </configuration>
                 </plugin>
                 <plugin>

@@ -7,10 +7,15 @@ import com.fujitsu.vdmj.tc.definitions.TCInstanceVariableDefinition;
 import com.fujitsu.vdmj.tc.definitions.TCValueDefinition;
 import com.fujitsu.vdmj.tc.expressions.TCExpression;
 import com.fujitsu.vdmj.tc.expressions.TCExpressionList;
+import com.fujitsu.vdmj.tc.expressions.TCNilExpression;
+import com.fujitsu.vdmj.tc.expressions.TCStringLiteralExpression;
 import com.fujitsu.vdmj.tc.lex.TCIdentifierToken;
 import com.fujitsu.vdmj.tc.modules.TCModule;
 import com.fujitsu.vdmj.tc.statements.TCStatement;
+import com.fujitsu.vdmj.tc.types.TCCharacterType;
+import com.fujitsu.vdmj.tc.types.TCOptionalType;
 import com.fujitsu.vdmj.tc.types.TCQuoteType;
+import com.fujitsu.vdmj.tc.types.TCSeqType;
 import com.fujitsu.vdmj.tc.types.TCType;
 import com.fujitsu.vdmj.tc.types.TCTypeSet;
 import com.fujitsu.vdmj.tc.types.TCUnionType;
@@ -18,6 +23,7 @@ import com.fujitsu.vdmj.typechecker.Environment;
 import com.fujitsu.vdmj.typechecker.NameScope;
 import com.fujitsu.vdmj.typechecker.TypeComparator;
 
+import java.util.ArrayList;
 import java.util.List;
 
 public class TCScalarVariableAnnotation extends TCAnnotation {
@@ -37,8 +43,8 @@ public class TCScalarVariableAnnotation extends TCAnnotation {
             reportNotAllowedHere();
         }
 
-        if (args.size() != 2) {
-            name.report(6007, "@ScalarVariable must have exactly 3 arguments");
+        if (args.size() != 2 && args.size() != 3) {
+            name.report(6007, "@ScalarVariable expects 2 arguments, or 3 with an optional name");
         }
 
         List<TCType> expectedTypes = null;
@@ -56,16 +62,28 @@ public class TCScalarVariableAnnotation extends TCAnnotation {
         }
 
 
-        if (expectedTypes != null && expectedTypes.size() == args.size())
-            for (TCExpression arg : args) {
-                arg.typeCheck(env, null, scope, null);
-                var index = args.indexOf(arg);
-                var expectedType = expectedTypes.get(index);
+        if (expectedTypes != null && (args.size() == 2 || args.size() == 3)) {
+            if (args.size() == 3) {
+                var typesWithName = new ArrayList<TCType>();
+                typesWithName.add(new TCOptionalType(null, new TCSeqType(null, new TCCharacterType(null))));
+                typesWithName.addAll(expectedTypes);
+                expectedTypes = typesWithName;
+            }
 
+            for (int index = 0; index < args.size(); index++) {
+                TCExpression arg = args.get(index);
+                arg.typeCheck(env, null, scope, null);
+                var expectedType = expectedTypes.get(index);
                 if (!TypeComparator.isSubType(arg.getType(), expectedType, true)) {
                     arg.report(6008, "@ScalarVariable argument "+(index+1)+" is not of type " + expectedType);
                 }
             }
+
+            if (args.size() == 3 && !(args.getFirst() instanceof TCStringLiteralExpression)
+                    && !(args.getFirst() instanceof TCNilExpression)) {
+                args.getFirst().report(6009, "@ScalarVariable name must be a string literal or nil");
+            }
+        }
 
     }
 

@@ -1,4 +1,9 @@
-class RealPort
+class Port
+
+end Port
+
+
+class RealPort is subclass of Port
 instance variables
     value : real := 0.0;
 operations
@@ -10,7 +15,7 @@ operations
     getValue() == return value;
 end RealPort
 
-class IntPort
+class IntPort is subclass of Port
 instance variables
     value : int := 0;
 operations
@@ -22,7 +27,7 @@ operations
     getValue() == return value;
 end IntPort
 
-class BoolPort
+class BoolPort is subclass of Port
 instance variables
     value : bool := false;
 operations
@@ -34,7 +39,7 @@ operations
     getValue() == return value;
 end BoolPort
 
-class StringPort
+class StringPort is subclass of Port
 instance variables
     value : seq of char := "";
 operations

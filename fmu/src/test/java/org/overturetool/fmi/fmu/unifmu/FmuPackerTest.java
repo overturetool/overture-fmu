@@ -2,6 +2,7 @@ package org.overturetool.fmi.fmu.unifmu;
 
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import org.overturetool.fmi.fmu.unifmu.model.VdmFmiModel;
 import org.intocps.unifmu.model.fmi2.Fmi2Model.Fmi2Status;
 
@@ -12,12 +13,72 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.List;
 import java.util.zip.ZipFile;
 import java.util.Arrays;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 
 public class FmuPackerTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void scalarVariableNameOverridesOnlyModelDescriptionName() throws Exception {
+        Path sourceDir = Paths.get("src", "test", "resources", "model");
+        try (var sourceFiles = Files.walk(sourceDir)) {
+            for (Path source : sourceFiles.toList()) {
+                Path destination = tempDir.resolve(sourceDir.relativize(source));
+                if (Files.isDirectory(source)) {
+                    Files.createDirectories(destination);
+                } else {
+                    Files.copy(source, destination);
+                }
+            }
+        }
+
+        Path hardwareInterface = tempDir.resolve("HardwareInterface.vdmrt");
+        String source = Files.readString(hardwareInterface, StandardCharsets.UTF_8);
+        String updated = source.replace(
+                "@ScalarVariable(  <input>,<continuous>)",
+                "@ScalarVariable(\"custom-level\", <input>, <continuous>)");
+        Assertions.assertNotEquals(source, updated, "Expected to update the level annotation");
+        String updatedWithNilName = updated.replace(
+                "@ScalarVariable(  <output>,<discrete>)",
+                "@ScalarVariable(nil, <output>, <discrete>)");
+        Assertions.assertNotEquals(updated, updatedWithNilName, "Expected to update the output annotation");
+        Files.writeString(hardwareInterface, updatedWithNilName, StandardCharsets.UTF_8);
+
+        List<Path> modelFiles;
+        try (var files = Files.walk(tempDir)) {
+            modelFiles = files.filter(path -> path.toString().endsWith(".vdmrt")).toList();
+        }
+        var scalars = FmuPacker.getScalarVariables(modelFiles);
+        var customNamedScalar = scalars.stream()
+                .filter(scalar -> scalar.name().equals("System.hwi.level"))
+                .findFirst()
+                .orElseThrow();
+        var defaultNamedScalar = scalars.stream()
+                .filter(scalar -> scalar.name().equals("System.hwi.valveState"))
+                .findFirst()
+                .orElseThrow();
+        var legacyNamedScalar = scalars.stream()
+                .filter(scalar -> scalar.name().equals("HardwareInterface.minlevel"))
+                .findFirst()
+                .orElseThrow();
+
+        Assertions.assertEquals("custom-level", customNamedScalar.modelDescriptionName());
+        Assertions.assertEquals(FmuPacker.Causality.input, customNamedScalar.causality());
+        Assertions.assertEquals(FmuPacker.Variability.continuous, customNamedScalar.variability());
+        Assertions.assertEquals("System.hwi.level", customNamedScalar.name());
+        Assertions.assertNull(defaultNamedScalar.modelDescriptionName());
+        Assertions.assertNull(legacyNamedScalar.modelDescriptionName());
+        String modelDescription = FmuPacker.createModelDescription("model", scalars);
+        Assertions.assertTrue(modelDescription.contains("<ScalarVariable name=\"custom-level\""));
+        Assertions.assertTrue(modelDescription.contains("<ScalarVariable name=\"System.hwi.valveState\""));
+        Assertions.assertTrue(modelDescription.contains("<ScalarVariable name=\"HardwareInterface.minlevel\""));
+    }
 
     @Test
     void packsFromRepositoryRootWithRootTargetDirectory() throws Exception {

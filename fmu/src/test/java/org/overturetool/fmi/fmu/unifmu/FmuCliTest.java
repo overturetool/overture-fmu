@@ -19,6 +19,10 @@ import java.util.Arrays;
 import java.io.File;
 import org.overturetool.fmi.fmu.unifmu.model.VdmRuntimeFmiModel;
 import org.intocps.unifmu.model.fmi2.Fmi2Model.Fmi2Status;
+import com.fujitsu.vdmj.Settings;
+import com.fujitsu.vdmj.config.Properties;
+import javax.xml.parsers.DocumentBuilderFactory;
+import org.xml.sax.InputSource;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -80,6 +84,9 @@ class FmuCliTest {
             for (String type : List.of("Real", "Integer", "Boolean", "String")) {
                 assertTrue(xml.contains("<" + type), xml);
             }
+            assertTrue(xml.contains("name=\"vdm.settings.prechecks\""));
+            assertTrue(xml.contains("name=\"vdm.properties.in_typebind_limit\""));
+            assertTrue(xml.contains("name=\"vdm.rt_log_prefix\""));
         }
     }
 
@@ -191,6 +198,168 @@ class FmuCliTest {
     }
 
     @Test
+    void settingsAreFixedParametersAndRtLogUsesInstanceName() throws Exception {
+        Path project = temporary.resolve("settings");
+        assertEquals(0, execute("init", project.toString()));
+        List<Path> specifications;
+        try (var files = Files.walk(project.resolve("model"))) {
+            specifications = files.filter(path -> path.toString().endsWith(".vdmrt")).sorted().toList();
+        }
+        var variables = FmuPacker.getScalarVariables(specifications);
+        var references = variables.stream().collect(Collectors.toMap(
+                FmuPacker.ScalarVariable::name, FmuPacker.ScalarVariable::valueReference));
+        assertTrue(variables.stream().filter(v -> v.definition() != null)
+                .allMatch(v -> v.valueReference() >= VdmSettings.MODEL_REFERENCE_START));
+        String xml = FmuPacker.createModelDescription("settings", variables);
+        var document = DocumentBuilderFactory.newInstance().newDocumentBuilder()
+                .parse(new InputSource(new java.io.StringReader(xml)));
+        var xmlVariables = document.getElementsByTagName("ScalarVariable");
+        for (VdmSettings.Parameter parameter : VdmSettings.parameters()) {
+            var variable = (org.w3c.dom.Element) xmlVariables.item(parameter.reference());
+            assertEquals(parameter.name(), variable.getAttribute("name"));
+            assertEquals(Integer.toString(parameter.reference()), variable.getAttribute("valueReference"));
+            assertEquals("parameter", variable.getAttribute("causality"));
+            assertEquals("fixed", variable.getAttribute("variability"));
+            var type = (org.w3c.dom.Element) variable.getElementsByTagName(parameter.type().name()).item(0);
+            assertNotNull(type);
+            assertEquals(parameter.defaultValue().toString(), type.getAttribute("start"));
+            if (parameter.reference() != VdmSettings.RT_LOG_PREFIX_REFERENCE) {
+                boolean setting = parameter.name().startsWith("vdm.settings.");
+                String fieldName = parameter.name().substring(parameter.name().lastIndexOf('.') + 1);
+                Object vdmDefault = (setting ? Settings.class : Properties.class).getField(fieldName).get(null);
+                if (vdmDefault == null) {
+                    vdmDefault = "";
+                } else if (vdmDefault instanceof Long number) {
+                    vdmDefault = Math.toIntExact(number);
+                }
+                assertEquals(vdmDefault, parameter.defaultValue(), parameter.name());
+            }
+        }
+        var unknowns = document.getElementsByTagName("Unknown");
+        assertEquals(variables.stream().filter(v -> v.causality() == FmuPacker.Causality.output).count(),
+                unknowns.getLength());
+        for (int i = 0; i < unknowns.getLength(); i++) {
+            int index = Integer.parseInt(((org.w3c.dom.Element) unknowns.item(i)).getAttribute("index"));
+            assertEquals("output", ((org.w3c.dom.Element) xmlVariables.item(index - 1)).getAttribute("causality"));
+        }
+
+        var model = new VdmRuntimeFmiModel("instance one", project.resolve("model").toUri(), false, false);
+        int prechecks = references.get("vdm.settings.prechecks");
+        int timeslice = references.get("vdm.properties.scheduler_virtual_timeslice");
+        int limit = references.get("vdm.properties.in_typebind_limit");
+        int logPrefix = references.get("vdm.rt_log_prefix");
+        int debugClass = references.get("vdm.properties.debug_link_class");
+        int gain = references.get("HardwareInterface.gain");
+        try {
+            assertEquals(List.of(true), model.fmi2GetBoolean(List.of(prechecks)).values);
+            assertEquals(List.of(10000), model.fmi2GetInteger(List.of(timeslice)).values);
+            assertEquals(List.of(""), model.fmi2GetString(List.of(debugClass)).values);
+            assertEquals(Fmi2Status.Error, model.fmi2SetInteger(List.of(prechecks), List.of(1)));
+            assertEquals(Fmi2Status.Error, model.fmi2SetBoolean(List.of(99, prechecks), List.of(true, false)));
+            assertEquals(Fmi2Status.OK, model.fmi2SetInteger(List.of(timeslice, limit), List.of(12000, 150000)));
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(logPrefix), List.of(temporary.toString())));
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(debugClass), List.of("test.Class")));
+            assertEquals(List.of("test.Class"), model.fmi2GetString(List.of(debugClass)).values);
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(debugClass), List.of("")));
+            assertEquals(Fmi2Status.OK, model.fmi2SetReal(List.of(gain), List.of(3.0)));
+            assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+            assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+            assertFalse(Settings.prechecks);
+            assertEquals(12000, Properties.scheduler_virtual_timeslice);
+            assertEquals(150000L, Properties.in_typebind_limit);
+            assertNull(Properties.debug_link_class);
+            assertEquals(Fmi2Status.Error, model.fmi2SetBoolean(List.of(prechecks), List.of(true)));
+            assertEquals(Fmi2Status.Error, model.fmi2SetInteger(List.of(timeslice), List.of(10)));
+            assertEquals(Fmi2Status.Error, model.fmi2SetString(List.of(logPrefix), List.of("other")));
+            assertEquals(Fmi2Status.Error, model.fmi2ExitInitializationMode());
+            assertEquals(List.of(false), model.fmi2GetBoolean(List.of(prechecks)).values);
+            assertEquals(Fmi2Status.OK, model.fmi2DoStep(0, 0.5, false));
+            double outputValue = model.fmi2GetReal(List.of(references.get("System.hwi.realOutput"))).values.getFirst();
+            assertTrue(outputValue > 0.70 && outputValue < 0.80, "Expected gain override to survive reparse: " + outputValue);
+        } finally {
+            try {
+                assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+            } finally {
+                VdmSettings.apply(VdmSettings.defaults());
+            }
+        }
+        Path log = temporary.resolve("instance+one.logrt");
+        assertTrue(Files.isRegularFile(log));
+        assertTrue(Files.size(log) > 0);
+        Path html = temporary.resolve("instance+one.logrt.html");
+        assertTrue(Files.isRegularFile(html));
+        assertTrue(Files.readString(html).contains(java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(log))));
+    }
+
+    @Test
+    void rtLogDirectoryAcceptsTrailingSeparator() throws Exception {
+        Path project = temporary.resolve("trailing-separator");
+        assertEquals(0, execute("init", project.toString()));
+        var model = new VdmRuntimeFmiModel("instance", project.resolve("model").toUri(), false, false);
+        try {
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(VdmSettings.RT_LOG_PREFIX_REFERENCE),
+                    List.of(temporary.toString() + File.separator)));
+            assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+            assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+        } finally {
+            assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+        }
+        assertTrue(Files.isRegularFile(temporary.resolve("instance.logrt")));
+        assertTrue(Files.isRegularFile(temporary.resolve("instance.logrt.html")));
+    }
+
+    @Test
+    void createsStandaloneVisualizationForExistingLog() throws Exception {
+        Path log = temporary.resolve("existing trace.logrt");
+        String trace = "CPUdecl -> id: 1 name: \"</script><script>alert(1)</script>\" time: 0\n"
+                + "DelayedThreadSwapIn -> id: 2 cpunm: 1 delay: 90000000 time: 100000000\n";
+        Files.writeString(log, trace);
+        assertEquals(0, execute("view-rtlog", log.toString()));
+        String html = Files.readString(temporary.resolve("existing trace.logrt.html"));
+        assertTrue(html.contains(java.util.Base64.getEncoder().encodeToString(Files.readAllBytes(log))));
+        assertFalse(html.contains(trace));
+        assertTrue(html.contains("Execution overview"));
+        assertTrue(html.contains("CPU detail"));
+        assertTrue(html.contains("delayed swap in"));
+        assertTrue(html.contains("operation requested / activated / completed"));
+        assertTrue(html.contains("Find first delayed swap-in"));
+    }
+
+    @Test
+    void missingRtLogFailsVisualization() {
+        assertThrows(java.io.IOException.class, () -> RtLogHtml.generate(temporary.resolve("missing.logrt")));
+        assertFalse(Files.exists(temporary.resolve("missing.logrt.html")));
+    }
+
+    @Test
+    void reportsVisualizationFailureOnTermination() throws Exception {
+        Path project = temporary.resolve("report-error");
+        assertEquals(0, execute("init", project.toString()));
+        Files.createDirectory(temporary.resolve("instance.logrt.html"));
+        var model = new VdmRuntimeFmiModel("instance", project.resolve("model").toUri(), false, false);
+        assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(VdmSettings.RT_LOG_PREFIX_REFERENCE),
+                List.of(temporary.toString())));
+        assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+        assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+        assertEquals(Fmi2Status.Error, model.fmi2Terminate());
+        assertTrue(Files.isRegularFile(temporary.resolve("instance.logrt")));
+    }
+
+    @Test
+    void inaccessibleRtLogDirectoryFailsInitialization() throws Exception {
+        Path project = temporary.resolve("bad-log");
+        assertEquals(0, execute("init", project.toString()));
+        var model = new VdmRuntimeFmiModel("instance", project.resolve("model").toUri(), false, false);
+        assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(VdmSettings.RT_LOG_PREFIX_REFERENCE),
+                List.of(temporary.resolve("missing").toString())));
+        assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+        assertEquals(Fmi2Status.Error, model.fmi2ExitInitializationMode());
+        assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(VdmSettings.RT_LOG_PREFIX_REFERENCE), List.of("")));
+        assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+        assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+    }
+
+    @Test
     void generatedPlatformHelperRunsFromAnotherDirectoryWithSpacesInPaths() throws Exception {
         Path project = temporary.resolve("project with spaces");
         assertEquals(0, execute("init", project.toString()));
@@ -221,5 +390,63 @@ class FmuCliTest {
         assertTrue(finished, "Packing helper timed out");
         assertEquals(0, process.exitValue(), Files.readString(log));
         assertTrue(Files.isRegularFile(project.resolve("dist/helper-test.fmu")), Files.readString(log));
+    }
+
+    @Test
+    void testHelpersUseDefaultProjectFmuName() throws Exception {
+        Path project = temporary.resolve("project-parent with spaces").resolve("controller");
+        assertEquals(0, execute("init", project.toString()));
+        String shell = Files.readString(project.resolve("test.sh"));
+        String windows = Files.readString(project.resolve("test.cmd"));
+        assertFalse(shell.contains("--name test-model"));
+        assertFalse(windows.contains("--name test-model"));
+        assertTrue(shell.contains("$PROJECT_DIR/dist/$PROJECT_NAME.fmu"));
+        assertTrue(windows.contains("dist\\%PROJECT_NAME%.fmu"));
+    }
+
+    @Test
+    void shellTestHelperRefreshesAndSimulatesDefaultFmu() throws Exception {
+        org.junit.jupiter.api.Assumptions.assumeFalse(System.getProperty("os.name").startsWith("Windows"));
+        Path project = temporary.resolve("parent with spaces").resolve("controller");
+        assertEquals(0, execute("init", project.toString()));
+        assertEquals(0, execute("pack", project.toString()));
+        Path fmu = project.resolve("dist/controller.fmu");
+        assertTrue(Files.isRegularFile(fmu));
+        Files.writeString(fmu, "stale");
+
+        Manifest manifest = new Manifest();
+        manifest.getMainAttributes().put(Attributes.Name.MANIFEST_VERSION, "1.0");
+        manifest.getMainAttributes().put(Attributes.Name.MAIN_CLASS, FmuPacker.class.getName());
+        manifest.getMainAttributes().put(Attributes.Name.CLASS_PATH,
+                Arrays.stream(System.getProperty("java.class.path").split(File.pathSeparator))
+                        .map(path -> Path.of(path).toAbsolutePath().toUri().toASCIIString())
+                        .collect(Collectors.joining(" ")));
+        Path launcher = temporary.resolve("test launcher.jar");
+        try (JarOutputStream jar = new JarOutputStream(Files.newOutputStream(launcher), manifest)) {
+            jar.flush();
+        }
+
+        Path python = project.resolve("dist/.fmpy-venv/bin/python");
+        Files.createDirectories(python.getParent());
+        Files.writeString(python, "#!/bin/sh\nprintf '%s\\n' \"$@\" >> \"$FMPY_CAPTURE\"\n");
+        assertTrue(python.toFile().setExecutable(true));
+        Path capture = temporary.resolve("fmpy-arguments.txt");
+        Path log = temporary.resolve("test-helper.log");
+        ProcessBuilder builder = new ProcessBuilder("sh", project.resolve("test.sh").toString(), launcher.toString())
+                .directory(temporary.toFile()).redirectErrorStream(true).redirectOutput(log.toFile());
+        builder.environment().put("FMPY_CAPTURE", capture.toString());
+        Process process = builder.start();
+        boolean finished = process.waitFor(60, TimeUnit.SECONDS);
+        if (!finished) {
+            process.destroyForcibly();
+        }
+        assertTrue(finished, "Test helper timed out");
+        assertEquals(0, process.exitValue(), Files.readString(log));
+        try (ZipFile archive = new ZipFile(fmu.toFile())) {
+            assertNotNull(archive.getEntry("modelDescription.xml"));
+        }
+        assertFalse(Files.exists(project.resolve("dist/test-model.fmu")));
+        assertEquals(List.of("-m", "pip", "install", "fmpy[complete]", "-m", "fmpy", "simulate",
+                fmu.toString(), "--stop-time", "8", "--show-plot"), Files.readAllLines(capture));
     }
 }

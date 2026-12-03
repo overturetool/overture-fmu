@@ -16,7 +16,7 @@ import java.util.concurrent.Callable;
         description = "Create and package VDM-RT projects as FMI 2.0 Co-Simulation FMUs.",
         footer = "Get started: vdmfmu init my-model --with-stdlib%n"
                 + "Then:        vdmfmu pack my-model",
-        subcommands = {FmuCli.Init.class, FmuCli.Pack.class, FmuCli.Update.class})
+        subcommands = {FmuCli.Init.class, FmuCli.Pack.class, FmuCli.Update.class, FmuCli.ViewRtLog.class})
 public class FmuCli implements Runnable {
     @Spec
     CommandSpec spec;
@@ -46,6 +46,22 @@ public class FmuCli implements Runnable {
                 }
             }
             return new String[]{"vdmfmu " + properties.getProperty("version", "development")};
+        }
+    }
+
+    @Command(name = "view-rtlog", mixinStandardHelpOptions = true,
+            description = "Create a standalone HTML visualization next to a VDM-RT log.")
+    static class ViewRtLog implements Callable<Integer> {
+        @Parameters(index = "0", paramLabel = "LOG", description = "VDMJ text RT log file.")
+        Path log;
+        @Spec
+        CommandSpec spec;
+
+        @Override
+        public Integer call() throws Exception {
+            Path output = RtLogHtml.generate(log);
+            spec.commandLine().getOut().println("Created RT log visualization: " + output);
+            return 0;
         }
     }
 
