@@ -309,6 +309,40 @@ The helper needs Python 3 and creates a repository-local `.venv`, installing
 For a meaningful closed-loop water-tank simulation, connect the controller's
 level input to a plant model; the helper does not supply that plant.
 
+## FAQ
+
+### Why is my controller signal delayed?
+
+A periodic thread's period specifies when the controller is requested to run;
+it does not guarantee that its CPU can execute every request on time. If an
+operation takes longer than the period, or other work occupies the same CPU,
+the next execution can be delayed. The controller then reads its input and
+updates its output later than expected, potentially causing a plant to
+overshoot a threshold.
+
+For example, consider a controller deployed to `new CPU(<FP>, 20)`, with a
+`periodic(10E6, 0, 0, 0)` thread whose operation is wrapped in `cycles(2)`.
+The period is 10 ms (`10E6` nanoseconds), but two cycles on a 20-cycle/s CPU
+take `2 / 20 = 0.1` seconds, or 100 ms. That work alone exceeds the requested
+period by a factor of ten. In VDMJ, the body of the `cycles` statement is
+evaluated before its duration is charged, so the delay affects subsequent
+executions rather than simply delaying every assignment inside the body.
+
+Check the CPU frequency, `cycles` and `duration` statements, other threads and
+operations sharing the CPU, and communication over buses. Increase the CPU
+speed, reduce modeled execution time, or choose a longer period as appropriate
+for the system being modeled. The simulator's communication step size can
+also affect when changes are exchanged between FMUs; reducing it does not
+remove a CPU scheduling delay.
+
+To investigate, set `vdm.rt_log_prefix` to an existing directory before
+exiting initialization and open the generated `.logrt.html` file after
+termination. In the CPU view, **Find first delayed swap-in** locates a
+`DelayedThreadSwapIn` event; its `delay` is in nanoseconds (for example,
+`90000000` means 90 ms). This is a scheduling delay, not necessarily an
+explicit deadline-miss warning. See the [RT log settings](#1-prepare-the-model)
+above for file naming and how to visualize an existing log.
+
 ## Debug the Java backend
 
 Append `--debug` (port 5005) or `--debug=5007` when packing:
