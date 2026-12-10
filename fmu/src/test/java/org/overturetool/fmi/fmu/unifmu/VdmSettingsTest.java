@@ -53,6 +53,11 @@ class VdmSettingsTest {
                 if (parameter.reference() == VdmSettings.RT_LOG_PREFIX_REFERENCE) {
                     continue;
                 }
+                if (parameter.reference() == VdmSettings.IO_BASE_DIRECTORY_REFERENCE) {
+                    assertEquals(Path.of((String) values.get(parameter.reference())).toAbsolutePath().normalize(),
+                            VdmSettings.ioBaseDirectory, parameter.name());
+                    continue;
+                }
                 boolean setting = parameter.name().startsWith("vdm.settings.");
                 String fieldName = parameter.name().substring(parameter.name().lastIndexOf('.') + 1);
                 Object actual = (setting ? Settings.class : Properties.class).getField(fieldName).get(null);

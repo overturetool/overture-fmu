@@ -4,6 +4,7 @@ import com.fujitsu.vdmj.Settings;
 import com.fujitsu.vdmj.config.Properties;
 import org.overturetool.fmi.fmu.vdmj.FmiCoSimClassInterpreter;
 
+import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -12,6 +13,8 @@ import java.util.function.Consumer;
 public final class VdmSettings {
     public static final int MODEL_REFERENCE_START = 100;
     public static final int RT_LOG_PREFIX_REFERENCE = 29;
+    public static final int IO_BASE_DIRECTORY_REFERENCE = 30;
+    public static volatile Path ioBaseDirectory;
 
     public record Parameter(int reference, String name, FmuPacker.Type type, Object defaultValue,
                             Consumer<Object> apply) {
@@ -65,7 +68,9 @@ public final class VdmSettings {
             integer(28, "vdm.properties.diag_max_stack", Properties.diag_max_stack, v -> Properties.diag_max_stack = v),
             string(RT_LOG_PREFIX_REFERENCE, "vdm.rt_log_prefix", "", v -> {
                 FmiCoSimClassInterpreter.rtLogFilePrefix = v.isEmpty() ? null : v;
-            })
+            }),
+            string(IO_BASE_DIRECTORY_REFERENCE, "vdm.io_base_directory", "",
+                    v -> ioBaseDirectory = v.isEmpty() ? null : Path.of(v).toAbsolutePath().normalize())
     );
 
     private static final Map<Integer, Parameter> BY_REFERENCE;
