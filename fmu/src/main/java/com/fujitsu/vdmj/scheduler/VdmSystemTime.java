@@ -1,7 +1,5 @@
 package com.fujitsu.vdmj.scheduler;
 
-import com.fujitsu.vdmj.scheduler.SystemClock;
-
 public class VdmSystemTime extends SystemClock {
     /**
      * Utility method to convert the internal time to the given unit.

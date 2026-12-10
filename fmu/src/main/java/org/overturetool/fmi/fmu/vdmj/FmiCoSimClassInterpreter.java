@@ -2,7 +2,6 @@ package org.overturetool.fmi.fmu.vdmj;
 
 import com.fujitsu.vdmj.in.INNode;
 import com.fujitsu.vdmj.in.definitions.INClassList;
-import com.fujitsu.vdmj.messages.RTLogger;
 import com.fujitsu.vdmj.runtime.ClassInterpreter;
 import com.fujitsu.vdmj.scheduler.MainThread;
 import com.fujitsu.vdmj.scheduler.ResourceScheduler;
@@ -13,6 +12,7 @@ import com.fujitsu.vdmj.tc.definitions.TCClassList;
 import com.fujitsu.vdmj.util.Utils;
 
 import java.io.Serial;
+
 
 /**
  * ClassInterpreter subclass that uses the co-sim scheduler.
@@ -145,10 +145,10 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
         @Serial
         private static final long serialVersionUID = 1L;
 
+        @SuppressWarnings("unchecked")
         private java.util.List<com.fujitsu.vdmj.scheduler.Resource> getResources() throws Exception {
             java.lang.reflect.Field field = ResourceScheduler.class.getDeclaredField("resources");
             field.setAccessible(true);
-            //noinspection unchecked
             return (java.util.List<com.fujitsu.vdmj.scheduler.Resource>) field.get(this);
         }
 
@@ -204,12 +204,7 @@ public class FmiCoSimClassInterpreter extends ClassInterpreter {
             } else {
                 notifyAndWaitForStepLock();
 
-                if (newTime <= nextSimulationStop) {
-                    return true;
-                } else {
-
-                    return false;
-                }
+                return newTime <= nextSimulationStop;
             }
         }
     }
