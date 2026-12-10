@@ -198,6 +198,48 @@ class FmuCliTest {
     }
 
     @Test
+    void initializedOutputsReflectConstructorInputsBeforeFirstStep() throws Exception {
+        Path project = temporary.resolve("initial-outputs");
+        assertEquals(0, execute("init", project.toString()));
+        Path system = project.resolve("model/System.vdmrt");
+        String original = Files.readString(system);
+        String constructor = "System() == cpu.deploy(controller);";
+        assertTrue(original.contains(constructor));
+        Files.writeString(system, original.replace(constructor, """
+                System() ==
+                (
+                    hwi.realOutput.setValue(hwi.realInput.getValue());
+                    hwi.integerOutput.setValue(hwi.integerInput.getValue());
+                    hwi.booleanOutput.setValue(hwi.booleanInput.getValue());
+                    hwi.stringOutput.setValue(hwi.stringInput.getValue());
+                    cpu.deploy(controller)
+                );"""));
+
+        List<Path> specifications;
+        try (var files = Files.walk(project.resolve("model"))) {
+            specifications = files.filter(path -> path.toString().endsWith(".vdmrt")).sorted().toList();
+        }
+        var references = FmuPacker.getScalarVariables(specifications).stream().collect(Collectors.toMap(
+                FmuPacker.ScalarVariable::name, FmuPacker.ScalarVariable::valueReference));
+        var model = new VdmRuntimeFmiModel("initial-outputs", project.resolve("model").toUri(), false, false);
+        try {
+            assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+            assertEquals(Fmi2Status.OK, model.fmi2SetReal(List.of(references.get("System.hwi.realInput")), List.of(1.5)));
+            assertEquals(Fmi2Status.OK, model.fmi2SetInteger(List.of(references.get("System.hwi.integerInput")), List.of(7)));
+            assertEquals(Fmi2Status.OK, model.fmi2SetBoolean(List.of(references.get("System.hwi.booleanInput")), List.of(true)));
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(List.of(references.get("System.hwi.stringInput")), List.of("test")));
+            assertEquals(List.of(0.0), model.fmi2GetReal(List.of(references.get("System.hwi.realOutput"))).values);
+            assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+            assertEquals(List.of(1.5), model.fmi2GetReal(List.of(references.get("System.hwi.realOutput"))).values);
+            assertEquals(List.of(7), model.fmi2GetInteger(List.of(references.get("System.hwi.integerOutput"))).values);
+            assertEquals(List.of(true), model.fmi2GetBoolean(List.of(references.get("System.hwi.booleanOutput"))).values);
+            assertEquals(List.of("test"), model.fmi2GetString(List.of(references.get("System.hwi.stringOutput"))).values);
+        } finally {
+            assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+        }
+    }
+
+    @Test
     void settingsAreFixedParametersAndRtLogUsesInstanceName() throws Exception {
         Path project = temporary.resolve("settings");
         assertEquals(0, execute("init", project.toString()));

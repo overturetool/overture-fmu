@@ -167,7 +167,7 @@ print(f\"Saved plot to {plot_path}\")
         var interpreter = new VdmRuntimeFmiModel(findFiles(Paths.get("src", "test", "resources", "model"), Dialect.VDM_RT.getFilter()));
 
         interpreter.init();
-        interpreter.setValueParameter(new FmuPacker.ScalarVariable(0,"HardwareInterface.maxlevel", FmuPacker.Type.Real, FmuPacker.Variability.constant, FmuPacker.Causality.parameter,null,null), 8.9);
+        interpreter.setLexValue(new FmuPacker.ScalarVariable(0,"HardwareInterface.maxlevel", FmuPacker.Type.Real, FmuPacker.Variability.constant, FmuPacker.Causality.parameter,null,null), 8.9);
 
         interpreter.fmi2ExitInitializationMode();
 
@@ -187,13 +187,19 @@ print(f\"Saved plot to {plot_path}\")
         var maxLevelSv = scalars.stream().filter(sv -> sv.name().equals("HardwareInterface.maxlevel")).findFirst().orElseThrow();
         var minLevelSv = scalars.stream().filter(sv -> sv.name().equals("HardwareInterface.minlevel")).findFirst().orElseThrow();
         var maxLevel = -1d;
-        interpreter.setValueParameter(new FmuPacker.ScalarVariable(0, "HardwareInterface.maxlevel", FmuPacker.Type.Real, FmuPacker.Variability.constant, FmuPacker.Causality.parameter, null,null), maxLevel);
-        maxLevel = 2.0;
-        var minLevel = 1.0;
+//        interpreter.setLexValue(new FmuPacker.ScalarVariable(0, "HardwareInterface.maxlevel", FmuPacker.Type.Real, FmuPacker.Variability.constant, FmuPacker.Causality.parameter, null,null), maxLevel);
+        maxLevel = 2.2;
+        var minLevel = 0.8;
         Assertions.assertEquals(Fmi2Status.OK, interpreter.fmi2SetReal(List.of(minLevelSv.valueReference(), maxLevelSv.valueReference()), List.of(minLevel, maxLevel)));
 
         var valveSv = scalars.stream().filter(sv -> sv.name().equals("System.hwi.valveState")).findFirst().orElseThrow();
         var levelSv = scalars.stream().filter(sv -> sv.name().equals("System.hwi.level")).findFirst().orElseThrow();
+        Assertions.assertEquals(Fmi2Status.OK, interpreter.fmi2SetReal(List.of(levelSv.valueReference()), List.of(5d)));
+
+        var valveValue = interpreter.fmi2GetBoolean(List.of(valveSv.valueReference()));
+        Assertions.assertNotNull(valveValue);
+        Assertions.assertEquals(Fmi2Status.OK, valveValue.status);
+
         interpreter.fmi2ExitInitializationMode();
 
         double level = 0.0;
@@ -205,7 +211,7 @@ print(f\"Saved plot to {plot_path}\")
         while (time < endTime) {
             Assertions.assertEquals(Fmi2Status.OK, interpreter.fmi2SetReal(List.of(levelSv.valueReference()), List.of(level)));
             Assertions.assertEquals(Fmi2Status.OK, interpreter.fmi2DoStep(time, stepSize, false));
-            var valveValue = interpreter.fmi2GetBoolean(List.of(valveSv.valueReference()));
+             valveValue = interpreter.fmi2GetBoolean(List.of(valveSv.valueReference()));
             Assertions.assertNotNull(valveValue);
             Assertions.assertEquals(Fmi2Status.OK, valveValue.status);
             boolean valve = valveValue.values.getFirst();
