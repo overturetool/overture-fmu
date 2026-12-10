@@ -387,10 +387,12 @@ After changing either dependency, run `mvn clean package` to
 regenerate the runtime and run the tests. A UniFMU upgrade may also require
 adapting to changes in the generated Java model/protocol API.
 
-Import the root `pom.xml` into IntelliJ and build once. Reload Maven projects;
-the `intellij-unifmu-runtime` profile exposes the generated JAR to the editor.
-If it is not activated automatically, select it in Maven's Profiles list.
-After `mvn clean`, build again before reloading.
+To expose the generated runtime JAR to IntelliJ, run
+`mvn -Didea.version=local generate-resources` once and import or reload the
+root `pom.xml`. The `intellij-unifmu-runtime` profile installs the generated
+JAR in the local Maven repository under `org.overturetool.fmi.generated`.
+IntelliJ normally activates this profile automatically; otherwise select it
+in Maven's Profiles list. Repeat the command after changing `unifmu.version`.
 
 Run all tests with `mvn test`, or select a test:
 
