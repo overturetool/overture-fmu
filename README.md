@@ -179,6 +179,20 @@ values, but outputs are not recalculated from inputs during initialization.
 After initialization exits, output getters return the initialized model's
 values, including changes made by system constructors.
 
+Set the fixed string parameter `vdm.io_base_directory` before exiting
+initialization to redirect relative VDM `IO` and `CSV` writes to that
+directory. For reads, an existing relative file in the process working
+directory takes precedence; otherwise, the filename is resolved against the
+configured directory. Consequently, writing a filename that already exists
+in the working directory does not change what a subsequent read returns.
+Absolute filenames are unchanged. When the parameter is empty (the default),
+the standard VDMJ delegates and their path behavior are used. Relative paths
+are resolved from the backend process's working directory, which must be the
+FMU resources directory for bundled files to be found this way.
+The directory setting is process-wide; concurrently running instances cannot
+use different directories in the same JVM. It is not a filesystem sandbox:
+absolute paths and paths containing `..` can access locations outside it.
+
 Every packed FMU also exposes fixed parameters named `vdm.settings.*` and
 `vdm.properties.*` for the VDMJ settings listed in
 [`VdmSettings.java`](fmu/src/main/java/org/overturetool/fmi/fmu/unifmu/VdmSettings.java).

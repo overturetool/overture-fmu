@@ -18,6 +18,10 @@ import java.util.stream.Collectors;
 import java.util.Arrays;
 import java.io.File;
 import org.overturetool.fmi.fmu.unifmu.model.VdmRuntimeFmiModel;
+import org.overturetool.fmi.fmu.vdmj.FmiCoSimClassInterpreter;
+import org.overturetool.fmi.fmu.stdlib.FmuIO;
+import com.fujitsu.vdmj.in.definitions.INClassDefinition;
+import com.fujitsu.vdmj.runtime.Delegate;
 import org.intocps.unifmu.model.fmi2.Fmi2Model.Fmi2Status;
 import com.fujitsu.vdmj.Settings;
 import com.fujitsu.vdmj.config.Properties;
@@ -87,6 +91,7 @@ class FmuCliTest {
             assertTrue(xml.contains("name=\"vdm.settings.prechecks\""));
             assertTrue(xml.contains("name=\"vdm.properties.in_typebind_limit\""));
             assertTrue(xml.contains("name=\"vdm.rt_log_prefix\""));
+            assertTrue(xml.contains("name=\"vdm.io_base_directory\""));
         }
     }
 
@@ -198,6 +203,157 @@ class FmuCliTest {
     }
 
     @Test
+    void rewiresIoAndCsvDelegatesBeforeSystemInitialization() throws Exception {
+        Path project = temporary.resolve("delegates");
+        assertEquals(0, execute("init", project.toString(), "--with-stdlib"), output.toString());
+        Path base = Files.createDirectory(temporary.resolve("io-base"));
+        Path ioFile = base.resolve("io-output.txt");
+        Path csvFile = base.resolve("csv-output.txt");
+        Path absoluteFile = temporary.resolve("absolute-output.txt");
+        Path system = project.resolve("model/System.vdmrt");
+        String original = Files.readString(system);
+        String constructor = "System() == cpu.deploy(controller);";
+        assertTrue(original.contains(constructor));
+        String absolutePath = absoluteFile.toString().replace("\\", "\\\\").replace("\"", "\\\"");
+        Files.writeString(system, original.replace(constructor, """
+                System() ==
+                (
+                    dcl ioResult : bool := IO`fwriteval[int]("io-output.txt", 42, <start>);
+                    dcl csvResult : bool := CSV`fwriteval("csv-output.txt", [1, 2], <start>);
+                    dcl writer : IO := new IO();
+                    dcl echoResult : bool := writer.fecho("%s", "absolute", <start>);
+                    dcl ioRead : bool * [int] := IO`freadval[int]("io-output.txt");
+                    dcl csvRead : bool * [seq of int] := CSV`freadval[seq of int]("csv-output.txt", 1);
+                    dcl csvLines : bool * [nat] := CSV`flinecount("csv-output.txt");
+                    hwi.booleanOutput.setValue(ioResult and csvResult and echoResult and
+                        ioRead = mk_(true, 42) and csvRead = mk_(true, [1, 2]) and csvLines = mk_(true, 1));
+                    cpu.deploy(controller)
+                );""".formatted(absolutePath)));
+
+        var model = new VdmRuntimeFmiModel("delegates", project.resolve("model").toUri(), false, false);
+        try {
+            assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+            assertEquals(Fmi2Status.OK, model.fmi2SetString(
+                    List.of(VdmSettings.IO_BASE_DIRECTORY_REFERENCE), List.of(base.toString())));
+            assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+            assertEquals("42", Files.readString(ioFile));
+            assertEquals("1,2", Files.readString(csvFile).strip());
+            assertEquals("absolute", Files.readString(absoluteFile));
+            var references = FmuPacker.getScalarVariables(modelFiles(project)).stream().collect(Collectors.toMap(
+                    FmuPacker.ScalarVariable::name, FmuPacker.ScalarVariable::valueReference));
+            assertEquals(List.of(true), model.fmi2GetBoolean(List.of(references.get("System.hwi.booleanOutput"))).values);
+
+            var interpreterField = VdmRuntimeFmiModel.class.getDeclaredField("interpreter");
+            interpreterField.setAccessible(true);
+            var interpreter = (FmiCoSimClassInterpreter) interpreterField.get(model);
+            var delegateField = INClassDefinition.class.getDeclaredField("delegate");
+            delegateField.setAccessible(true);
+            var nameField = Delegate.class.getDeclaredField("name");
+            nameField.setAccessible(true);
+            var checkedNames = new java.util.HashSet<String>();
+            for (var definition : interpreter.getClasses()) {
+                String name = definition.name.getName();
+                if (List.of("IO", "CSV", "MATH").contains(name)) {
+                    Object delegate = delegateField.get(definition);
+                    assertEquals(name.equals("MATH") ? name : FmuIO.class.getPackageName() + ".Fmu" + name,
+                            nameField.get(delegate));
+                    checkedNames.add(name);
+                }
+            }
+            assertEquals(java.util.Set.of("IO", "CSV", "MATH"), checkedNames);
+        } finally {
+            assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+        }
+    }
+
+    @Test
+    void leavesStandardDelegatesWhenIoBaseDirectoryIsEmpty() throws Exception {
+        Path project = temporary.resolve("standard-delegates");
+        assertEquals(0, execute("init", project.toString(), "--with-stdlib"), output.toString());
+        var model = new VdmRuntimeFmiModel("standard-delegates", project.resolve("model").toUri(), false, false);
+        try {
+            assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+            assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+            var interpreterField = VdmRuntimeFmiModel.class.getDeclaredField("interpreter");
+            interpreterField.setAccessible(true);
+            var interpreter = (FmiCoSimClassInterpreter) interpreterField.get(model);
+            var delegateField = INClassDefinition.class.getDeclaredField("delegate");
+            delegateField.setAccessible(true);
+            var nameField = Delegate.class.getDeclaredField("name");
+            nameField.setAccessible(true);
+            var checkedNames = new java.util.HashSet<String>();
+            for (var definition : interpreter.getClasses()) {
+                String name = definition.name.getName();
+                if (List.of("IO", "CSV").contains(name)) {
+                    assertEquals(name, nameField.get(delegateField.get(definition)));
+                    checkedNames.add(name);
+                }
+            }
+            assertEquals(java.util.Set.of("IO", "CSV"), checkedNames);
+        } finally {
+            assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+        }
+    }
+
+    @Test
+    void ioAndCsvReadsPreferExistingRelativeFilesOverWrittenCopies() throws Exception {
+        Path project = temporary.resolve("read-precedence");
+        assertEquals(0, execute("init", project.toString(), "--with-stdlib"), output.toString());
+        Path base = Files.createDirectory(temporary.resolve("read-base"));
+        Files.createDirectory(base.resolve("target"));
+        Path sourceIo = Files.createTempFile(Path.of("target"), "vdm-io-", ".txt");
+        Path sourceCsv = Files.createTempFile(Path.of("target"), "vdm-csv-", ".csv");
+        try {
+            Files.writeString(sourceIo, "42");
+            Files.writeString(sourceCsv, "1,2\n3,4\n");
+            String ioPath = sourceIo.toString().replace("\\", "\\\\");
+            String csvPath = sourceCsv.toString().replace("\\", "\\\\");
+            Path system = project.resolve("model/System.vdmrt");
+            String original = Files.readString(system);
+            String constructor = "System() == cpu.deploy(controller);";
+            assertTrue(original.contains(constructor));
+            Files.writeString(system, original.replace(constructor, """
+                    System() ==
+                    (
+                        dcl ioWrite : bool := IO`fwriteval[int]("%s", 99, <start>);
+                        dcl csvWrite : bool := CSV`fwriteval("%s", [9], <start>);
+                        dcl ioRead : bool * [int] := IO`freadval[int]("%s");
+                        dcl csvRead : bool * [seq of int] := CSV`freadval[seq of int]("%s", 1);
+                        dcl csvLines : bool * [nat] := CSV`flinecount("%s");
+                        hwi.booleanOutput.setValue(ioWrite and csvWrite and ioRead = mk_(true, 42)
+                            and csvRead = mk_(true, [1, 2]) and csvLines = mk_(true, 2));
+                        cpu.deploy(controller)
+                    );""".formatted(ioPath, csvPath, ioPath, csvPath, csvPath)));
+
+            var model = new VdmRuntimeFmiModel("read-precedence", project.resolve("model").toUri(), false, false);
+            try {
+                assertEquals(Fmi2Status.OK, model.fmi2EnterInitializationMode());
+                assertEquals(Fmi2Status.OK, model.fmi2SetString(
+                        List.of(VdmSettings.IO_BASE_DIRECTORY_REFERENCE), List.of(base.toString())));
+                assertEquals(Fmi2Status.OK, model.fmi2ExitInitializationMode());
+                var references = FmuPacker.getScalarVariables(modelFiles(project)).stream().collect(Collectors.toMap(
+                        FmuPacker.ScalarVariable::name, FmuPacker.ScalarVariable::valueReference));
+                assertEquals(List.of(true), model.fmi2GetBoolean(List.of(references.get("System.hwi.booleanOutput"))).values);
+                assertEquals("99", Files.readString(base.resolve(sourceIo)));
+                assertEquals("9", Files.readString(base.resolve(sourceCsv)).strip());
+                assertEquals("42", Files.readString(sourceIo));
+                assertEquals("1,2\n3,4\n", Files.readString(sourceCsv));
+            } finally {
+                assertEquals(Fmi2Status.OK, model.fmi2Terminate());
+            }
+        } finally {
+            Files.deleteIfExists(sourceIo);
+            Files.deleteIfExists(sourceCsv);
+        }
+    }
+
+    private List<Path> modelFiles(Path project) throws Exception {
+        try (var files = Files.walk(project.resolve("model"))) {
+            return files.filter(path -> path.toString().endsWith(".vdmrt")).sorted().toList();
+        }
+    }
+
+    @Test
     void initializedOutputsReflectConstructorInputsBeforeFirstStep() throws Exception {
         Path project = temporary.resolve("initial-outputs");
         assertEquals(0, execute("init", project.toString()));
@@ -265,7 +421,8 @@ class FmuCliTest {
             var type = (org.w3c.dom.Element) variable.getElementsByTagName(parameter.type().name()).item(0);
             assertNotNull(type);
             assertEquals(parameter.defaultValue().toString(), type.getAttribute("start"));
-            if (parameter.reference() != VdmSettings.RT_LOG_PREFIX_REFERENCE) {
+            if (parameter.reference() != VdmSettings.RT_LOG_PREFIX_REFERENCE
+                    && parameter.reference() != VdmSettings.IO_BASE_DIRECTORY_REFERENCE) {
                 boolean setting = parameter.name().startsWith("vdm.settings.");
                 String fieldName = parameter.name().substring(parameter.name().lastIndexOf('.') + 1);
                 Object vdmDefault = (setting ? Settings.class : Properties.class).getField(fieldName).get(null);

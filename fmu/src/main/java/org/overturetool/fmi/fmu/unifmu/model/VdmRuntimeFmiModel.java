@@ -1,9 +1,11 @@
 package org.overturetool.fmi.fmu.unifmu.model;
 
 import com.fujitsu.vdmj.in.definitions.INClassList;
+import com.fujitsu.vdmj.in.definitions.INClassDefinition;
 import com.fujitsu.vdmj.in.definitions.INSystemDefinition;
 import com.fujitsu.vdmj.mapper.ClassMapper;
 import com.fujitsu.vdmj.messages.RTLogger;
+import com.fujitsu.vdmj.runtime.Delegate;
 import com.fujitsu.vdmj.scheduler.*;
 import com.fujitsu.vdmj.tc.definitions.TCClassList;
 import com.fujitsu.vdmj.in.INNode;
@@ -12,15 +14,18 @@ import org.intocps.unifmu.protocol.Fmi2Messages;
 import org.overturetool.fmi.fmu.unifmu.FmuPacker;
 import org.overturetool.fmi.fmu.unifmu.RtLogHtml;
 import org.overturetool.fmi.fmu.unifmu.VdmSettings;
+import org.overturetool.fmi.fmu.stdlib.FmuIO;
 import org.overturetool.fmi.fmu.vdmj.FmiCoSimClassInterpreter;
 
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.net.URI;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Set;
 import java.util.function.Consumer;
 
 /**
@@ -234,8 +239,8 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
             fmiLog(LogCategory.LogError, Fmi2Status.Error, "VDM runtime has already left initialization mode");
             return Fmi2Status.Error;
         }
-        applyVdmSettings();
         try {
+            applyVdmSettings();
             if (!init(true)) {
                 fmiLog(LogCategory.LogError, Fmi2Status.Error, "VDM specification failed parsing or type checking");
                 return Fmi2Status.Error;
@@ -254,6 +259,9 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
             TCClassList checkedClasses = tcClassList;
             INClassList inClassList = ClassMapper.getInstance(INNode.MAPPINGS).init().convert(checkedClasses);
             this.interpreter = new FmiCoSimClassInterpreter(inClassList, checkedClasses);
+            if (VdmSettings.ioBaseDirectory != null) {
+                rewireIoDelegates(this.interpreter);
+            }
             this.interpreter.start();
             try {
                 synchronized (this.interpreter.stepLock) {
@@ -278,6 +286,23 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
             logger.error("Failed to initialize VDM runtime", e);
             fmiLog(LogCategory.LogError, Fmi2Status.Error, "Failed to initialize VDM runtime: " + e.getMessage());
             return Fmi2Status.Error;
+        }
+    }
+
+    private void rewireIoDelegates(FmiCoSimClassInterpreter interpreter) throws ReflectiveOperationException {
+        var rewiredClasses = Set.of("IO", "CSV");
+        Field delegateField = INClassDefinition.class.getDeclaredField("delegate");
+        delegateField.setAccessible(true);
+        for (var definition : interpreter.getClasses()) {
+            String name = definition.name.getName();
+            if (rewiredClasses.contains(name)) {
+                String delegateName = FmuIO.class.getPackageName() + ".Fmu" + name;
+                var delegate = new Delegate(delegateName, definition.definitions);
+                if (!delegate.hasDelegate()) {
+                    throw new IllegalStateException("Missing VDM delegate " + delegateName);
+                }
+                delegateField.set(definition, delegate);
+            }
         }
     }
 
