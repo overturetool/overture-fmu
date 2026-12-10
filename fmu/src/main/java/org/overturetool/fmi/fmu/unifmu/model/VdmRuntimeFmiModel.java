@@ -265,6 +265,19 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
             INClassList inClassList = ClassMapper.getInstance(INNode.MAPPINGS).init().convert(checkedClasses);
             this.interpreter = new FmiCoSimClassInterpreter(inClassList, checkedClasses);
             this.interpreter.start();
+            try {
+                synchronized (this.interpreter.stepLock) {
+                    readOutputsFromRuntime();
+                }
+            } catch (RuntimeException e) {
+                try {
+                    this.interpreter.stop();
+                } catch (RuntimeException stopError) {
+                    e.addSuppressed(stopError);
+                }
+                this.interpreter = null;
+                throw e;
+            }
 
             freezeVdmSettings();
             protocolState = ModelStateType.Initialized;

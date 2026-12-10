@@ -24,6 +24,7 @@ import java.nio.file.Paths;
 import java.util.*;
 import java.util.function.Function;
 import java.util.function.Consumer;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
@@ -49,7 +50,8 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
 
 
     private final List<String> enabledLoggingCategories = new Vector<String>();
-    private Map<String, TCDefinition> astHardwareInterfaceInstanceVariableDefinition = new HashMap<>();
+    private Map<String, TCDefinition> tcHardwareInterfaceInstanceVariableDefinition = new HashMap<>();
+    private List<ASTDefinition> astHardwareInterfaceInstanceVariableDefinition = new ArrayList<>();
 
 
     public VdmFmiModel(final List<Path> discoveredVdmrtFiles) {
@@ -94,7 +96,7 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
     private void setInitialOutputValues() {
         for (var entry : interfaceReferences) {
             if (entry.causality() == FmuPacker.Causality.output) {
-                for (var def : this.astHardwareInterfaceInstanceVariableDefinition.entrySet()) {
+                for (var def : this.tcHardwareInterfaceInstanceVariableDefinition.entrySet()) {
                     if (def.getKey().equals(entry.name())) {
                         if (def.getValue() instanceof TCInstanceVariableDefinition idef) {
                             if (idef.expression instanceof TCNewExpression nexp && nexp.args != null && nexp.args.size() == 1) {
@@ -155,6 +157,18 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
         hwDefOpt.ifPresent(astClassDefinition -> astHardwareInterfaceValueDefinition = astClassDefinition.definitions.stream()
                 .filter(def -> def.annotations != null && def.annotations.stream().anyMatch(an -> an instanceof ASTScalarVariableAnnotation))
                 .toList());
+
+        if (hwDefOpt.isPresent()) {
+            var hwDef = hwDefOpt.get();
+            Predicate<ASTDefinition> isExternalSignal = def -> def.annotations != null && def.annotations.stream().anyMatch(an -> an instanceof ASTScalarVariableAnnotation);
+            Predicate<ASTDefinition> isValueSignal = def -> isExternalSignal.test(def) && def instanceof ASTValueDefinition;
+            Predicate<ASTDefinition> isInstanceVariableSignal = def -> isExternalSignal.test(def) && def instanceof ASTInstanceVariableDefinition;
+            this.astHardwareInterfaceValueDefinition = hwDef.definitions.stream().filter(isValueSignal).toList();
+            this.astHardwareInterfaceInstanceVariableDefinition = hwDef.definitions.stream().filter(isInstanceVariableSignal).toList();
+
+        }
+
+
         if (restoreParameters) {
             reapplyModelParameters();
         }
@@ -164,8 +178,6 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
             if (hwDefOpt.isEmpty()) {
                 return true;
             }
-            var hwDef = hwDefOpt.get();
-
 
             var hwiTypeDef = tcClassList.findType(new TCNameToken(null, "CLASS", "HardwareInterface"));
 
@@ -176,11 +188,7 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
                 return true;
             }
 
-            var valueScalars = tcClassList.stream().flatMap(c -> c.getDefinitions().stream().filter(d -> d instanceof TCLocalDefinition vd && vd.valueDefinition != null && vd.valueDefinition.annotations.stream().anyMatch(a -> a instanceof TCScalarVariableAnnotation))).collect(Collectors.toMap(d -> d.name.getExplicit(true), Function.identity()));
-            var variableScalars = tcClassList.stream().flatMap(c -> c.getDefinitions().stream().filter(d -> d instanceof TCInstanceVariableDefinition iv && iv.annotations.stream().anyMatch(a -> a instanceof TCScalarVariableAnnotation))).collect(Collectors.toMap(d -> "System." + hwiDef.get().name.getName() + "." + d.name.getExplicit(false), Function.identity()));
-
-            this.astHardwareInterfaceInstanceVariableDefinition = variableScalars;
-            this.astHardwareInterfaceValueDefinition = hwDef.definitions.stream().filter(def -> def.annotations != null && def.annotations.stream().anyMatch(an -> an instanceof ASTScalarVariableAnnotation) && valueScalars.values().stream().anyMatch(vd -> vd.name.getLex().equals(lexName.apply(def)))).toList();
+            this.tcHardwareInterfaceInstanceVariableDefinition = tcClassList.stream().flatMap(c -> c.getDefinitions().stream().filter(d -> d instanceof TCInstanceVariableDefinition iv && iv.annotations.stream().anyMatch(a -> a instanceof TCScalarVariableAnnotation))).collect(Collectors.toMap(d -> "System." + hwiDef.get().name.getName() + "." + d.name.getExplicit(false), Function.identity()));
             return true;
         }
         return false;
@@ -255,29 +263,65 @@ public abstract class VdmFmiModel extends FmiStateModel implements Fmi2Model {
         return Fmi2Status.OK;
     }
 
-    @Override
-    protected void setValueParameter(FmuPacker.ScalarVariable var, Object value) {
+    private static String dropLeadingParts(String name, int count) {
+        String[] parts = name.split("\\.", -1);
+        if (count < 0 || count > parts.length) {
+            throw new IllegalArgumentException("Invalid number of parts: " + count);
+        }
+        if (Arrays.stream(parts).anyMatch(String::isEmpty)) {
+            throw new IllegalArgumentException("Name contains an empty part: " + name);
+        }
+        return String.join(".", Arrays.copyOfRange(parts, count, parts.length));
+    }
 
-        for (var def : this.astHardwareInterfaceValueDefinition) {
-            if (lexName.apply(def).name.equals(var.name().substring(var.name().indexOf(".") + 1))) {
+    @Override
+    protected void setLexValue(FmuPacker.ScalarVariable var, Object value) {
+        Objects.requireNonNull(var, "var cannot be null");
+        List<ASTDefinition> definitions;
+        Function<String, String> nameExtractor = null;
+        switch (var.causality()) {
+            case parameter, calculatedParameter -> {
+                definitions = this.astHardwareInterfaceValueDefinition;
+                nameExtractor = name -> name.substring(name.indexOf(".") + 1);
+            }
+            case input -> {
+                definitions = this.astHardwareInterfaceInstanceVariableDefinition;
+                nameExtractor = name -> dropLeadingParts(var.name(), 2);
+            }
+            default -> {
+                definitions = new ArrayList<>();
+            }
+        }
+        for (var def : definitions) {
+            if (lexName.apply(def).name.equals(nameExtractor.apply(var.name()))) {
                 if (def instanceof ASTValueDefinition vdef) {
                     if (vdef.exp instanceof ASTNewExpression nexp) {
-                        nexp.args.clear();
-                        LexLocation location = new LexLocation(new File("Runtime"), "Runtime", 0, 0, 0, 0);
-                        if (value instanceof String sval) {
-                            nexp.args.add(new ASTStringLiteralExpression(new LexStringToken(sval, location)));
-                        } else if (value instanceof Double dval) {
-                            nexp.args.add(new ASTRealLiteralExpression(new LexRealToken(dval, location)));
-                        } else if (value instanceof Integer ival) {
-                            nexp.args.add(new ASTIntegerLiteralExpression(new LexIntegerToken(ival, location)));
-                        } else if (value instanceof Boolean bval) {
-                            nexp.args.add(new ASTBooleanLiteralExpression(new LexBooleanToken(bval, location)));
-                        }
+                        setLexNewExpressionValue(nexp, value);
+                        break;
+                    }
+                } else if (def instanceof ASTInstanceVariableDefinition vdef) {
+                    if (vdef.expression instanceof ASTNewExpression nexp) {
+                        setLexNewExpressionValue(nexp, value);
+                        break;
                     }
                 }
             }
         }
 
+    }
+
+    private void setLexNewExpressionValue(ASTNewExpression nexp, Object value) {
+        nexp.args.clear();
+        LexLocation location = new LexLocation(new File("Runtime"), "Runtime", 0, 0, 0, 0);
+        if (value instanceof String sval) {
+            nexp.args.add(new ASTStringLiteralExpression(new LexStringToken(sval, location)));
+        } else if (value instanceof Double dval) {
+            nexp.args.add(new ASTRealLiteralExpression(new LexRealToken(dval, location)));
+        } else if (value instanceof Integer ival) {
+            nexp.args.add(new ASTIntegerLiteralExpression(new LexIntegerToken(ival, location)));
+        } else if (value instanceof Boolean bval) {
+            nexp.args.add(new ASTBooleanLiteralExpression(new LexBooleanToken(bval, location)));
+        }
     }
 
     @Override

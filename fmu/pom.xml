@@ -41,6 +41,12 @@
         </dependency>
         <dependency>
             <groupId>dk.au.ece.vdmj</groupId>
+            <artifactId>annotations</artifactId>
+            <version>${vdmj.version}</version>
+            <scope>compile</scope>
+        </dependency>
+        <dependency>
+            <groupId>dk.au.ece.vdmj</groupId>
             <artifactId>stdlib</artifactId>
             <version>${vdmj.version}</version>
             <scope>compile</scope>

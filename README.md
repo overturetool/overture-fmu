@@ -173,6 +173,12 @@ With a system member named `System.hwi`, variable names appear as
 `System.hwi.level` and `System.hwi.valve`; the parameter above appears as
 `HardwareInterface.threshold`.
 
+Inputs set before exiting initialization are used when the VDM interpreter
+initializes. Before that point, output getters can return literal port start
+values, but outputs are not recalculated from inputs during initialization.
+After initialization exits, output getters return the initialized model's
+values, including changes made by system constructors.
+
 Every packed FMU also exposes fixed parameters named `vdm.settings.*` and
 `vdm.properties.*` for the VDMJ settings listed in
 [`VdmSettings.java`](fmu/src/main/java/org/overturetool/fmi/fmu/unifmu/VdmSettings.java).

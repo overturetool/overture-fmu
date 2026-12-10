@@ -31,7 +31,7 @@ public abstract class FmiStateModel implements Fmi2Model {
         referencesById = Map.copyOf(references);
     }
 
-    abstract protected void setValueParameter(FmuPacker.ScalarVariable var, Object value);
+    abstract protected void setLexValue(FmuPacker.ScalarVariable var, Object value);
 
     protected void freezeVdmSettings() {
         settingsFrozen = true;
@@ -42,7 +42,8 @@ public abstract class FmiStateModel implements Fmi2Model {
     }
 
     protected void reapplyModelParameters() {
-        modelParameterValues.forEach((reference, value) -> setValueParameter(referencesById.get(reference), value));
+        modelParameterValues.forEach((reference, value) -> setLexValue(referencesById.get(reference), value));
+        inputs.forEach((reference, value) -> setLexValue(referencesById.get(reference), value));
     }
 
     <T> Fmi2Status setInput(Iterable<Integer> references, Iterable<T> values, FmuPacker.Type type) {
@@ -73,11 +74,14 @@ public abstract class FmiStateModel implements Fmi2Model {
 
             switch (modelVariable.causality()) {
                 case parameter, calculatedParameter -> {
-                    setValueParameter(modelVariable, value);
+                    setLexValue(modelVariable, value);
                     modelParameterValues.put(ref, value);
                 }
                 case input -> {
                     inputs.put(ref, value);
+                    if(!settingsFrozen) {
+                        setLexValue(modelVariable, value);
+                    }
                 }
                 case output, local, independent -> {
                     logger.warn("Cannot set FMI {} variable {}", modelVariable.causality(), modelVariable.name());
@@ -95,6 +99,8 @@ public abstract class FmiStateModel implements Fmi2Model {
 
         return success ? Fmi2Status.OK : Fmi2Status.Error;
     }
+
+//    protected abstract <T> void setLexInstanceVariable(FmuPacker.ScalarVariable modelVariable, T value);
 
     @Override
     public Fmi2Status fmi2SetReal(Iterable<Integer> references, Iterable<Double> values) throws Exception {
@@ -120,7 +126,7 @@ public abstract class FmiStateModel implements Fmi2Model {
         logger.debug("Getting outputs of type {} for references: {}", clz.getSimpleName(), references);
         var values = new ArrayList<T>();
         for (Integer reference : references) {
-            Object value = vdmSettings.containsKey(reference) ? vdmSettings.get(reference) : outputs.get(reference);
+            Object value = outputs.containsKey(reference) ? outputs.get(reference) : vdmSettings.get(reference);
             if (!clz.isInstance(value)) {
                 logger.warn("FMI reference {} is unavailable or not of type {}", reference, clz.getSimpleName());
                 return new Fmi2GetValuePair<>(Fmi2Status.Error, List.of());
