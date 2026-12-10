@@ -185,11 +185,9 @@
             <dependencies>
                 <!-- IntelliJ cannot index library classes extracted into another module's output directory. -->
                 <dependency>
-                    <groupId>org.intocps.unifmu</groupId>
+                    <groupId>org.overturetool.fmi.generated</groupId>
                     <artifactId>unifmu-java-runtime</artifactId>
                     <version>${unifmu.version}</version>
-                    <scope>system</scope>
-                    <systemPath>${project.basedir}/../unifmu-runtime/target/generated-fmu/resources/libs/unifmu-java-runtime-${unifmu.version}.jar</systemPath>
                 </dependency>
             </dependencies>
         </profile>
