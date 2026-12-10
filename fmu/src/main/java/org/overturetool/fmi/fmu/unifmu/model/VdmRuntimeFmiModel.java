@@ -194,20 +194,10 @@ public class VdmRuntimeFmiModel extends VdmFmiModel {
 
             synchronized (this.interpreter.stepLock) {
                 applyInputsToRuntime();
-
                 this.interpreter.advance(internalVdmClockTime);
-
-//                nextSimulationStop = internalVdmClockTime;
-//                interpreterRunning = true;
-//                stepLock.notifyAll();
-//
-//                stepLock.wait();
-
                 readOutputsFromRuntime();
             }
 
-//            System.out.println("DoStep target internal time: "
-//                    + internalVdmClockTime + ". VDM at time: " + this.interpreter.getCurrentTime() + " ( " + VdmSystemTime.internalToTime(SystemClock.TimeUnit.seconds, this.interpreter.getCurrentTime()) + " [s]). Next possible time is: " + this.interpreter.getNextSchedulableActionTime());
             log(LogCategory.LogAll, ok, "DoStep VDM internal time reached: "
                     + internalVdmClockTime + " at doStep completion. VDM at time: " + this.interpreter.getCurrentTime());
 
