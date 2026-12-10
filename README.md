@@ -388,6 +388,7 @@ development scripts; use the versioned JAR for releases.
 |---|---|
 | VDMJ | `fmu/pom.xml`: change `vdmj.version`, shared by `vdmj` and `stdlib` |
 | UniFMU | Root `pom.xml`: change the `unifmu.version` property |
+| Log4j | `fmu/pom.xml`: change `log4j.version`, shared by all Log4j modules |
 
 After changing either dependency, run `mvn clean package` to
 regenerate the runtime and run the tests. A UniFMU upgrade may also require
